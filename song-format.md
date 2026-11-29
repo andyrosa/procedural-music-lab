@@ -1,0 +1,194 @@
+# Procedural Music Lab Song Format
+
+Each song in `songs/<id>.js` is a browser script that registers one declarative song object with `AudioEngine.registerSong(songDef)` from [audio-engine.js](audio-engine.js).
+All songs use 16 sixteenth-note steps per bar (`STEPS_PER_BAR = 16`).
+
+## Registration
+
+Wrap each song file in an immediately invoked function expression (IIFE) and call `rootScope.AudioEngine.registerSong(...)`:
+
+```javascript
+(function (rootScope) {
+  'use strict';
+
+  rootScope.AudioEngine.registerSong({
+    // song definition fields
+  });
+}(typeof window !== 'undefined' ? window : globalThis));
+```
+
+## Top-Level Fields
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string | Yes | Unique kebab-case identifier matching the filename `songs/<id>.js`. |
+| `title` | string | Yes | Display title shown in the table, status bar, sheet music, and `?song=` query parameter. |
+| `style` | string | Yes | Genre or style label shown in the table and sheet music header. |
+| `keyLabel` | string | Yes | Key signature label shown in the sheet music header (for example `A minor`). |
+| `synthesisSummary` | string | No | Short description of the track's synthesis approach. |
+| `reverbSend` | number | Yes | Gain (0.0 to 1.0) sent from the `wet`, `delay`, and `pump` buses to the stereo convolution reverb. |
+| `delaySend` | number | Yes | Gain (0.0 to 1.0) sent from the `delay` bus to the stereo ping-pong delay. |
+| `metrics` | object | No | Cached measurement block written by [update-metrics.js](update-metrics.js): `{ engineHash, songHash, integratedLufs, maxMomentaryLufs, spectrum }`. |
+| `instruments` | object | Yes | Map of instrument names to patch definitions. |
+| `score` | object | Yes | Tempo, groove timing, reusable patterns, and ordered sections. |
+
+## Buses and Master Chain
+
+Every song receives four internal mix buses routed into `songBus` and then into the master chain (low shelf, high shelf, dynamics compressor, soft-clip limiter, and master gain):
+
+- `dry`: routes directly to `songBus`.
+- `wet`: routes to `songBus` and `reverbSend` (default when an instrument omits `bus`).
+- `delay`: routes to `songBus`, `reverbSend`, and `delaySend` (stereo ping-pong delay at 0.28 s left and 0.42 s right).
+- `pump`: routes to `songBus` and `reverbSend`, and serves as the default sidechain ducking target for events with `duck`.
+
+## Instruments
+
+Each entry under `instruments.<name>` defines a synthesizer patch.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `source` | object | Sound generator specification (see Source Types). |
+| `env` | object | Amplitude envelope: `{ attack, holdRatio, sustainRatio, release }` (defaults: `0.006`, `0.72`, `0.85`, `0.04`). |
+| `chain` | array | Ordered filter and waveshaper stages applied after the source. |
+| `layer` | object | Optional transient or body layer summed with the main source. |
+| `vib` | object | Optional pitch vibrato LFO for `osc` and `periodic` sources: `{ rate, depthRatio, ramp, startDepth }`. |
+| `trem` | object | Optional amplitude tremolo LFO: `{ rate, depth, baseGain, wave, ramp }`. |
+| `bus` | string | Target bus: `dry`, `wet`, `delay`, or `pump` (default `wet`). |
+| `pan` | number | Static stereo pan from `-1` (left) to `1` (right), default `0`. |
+| `busGain` | number | Optional post-chain gain multiplier for the instrument. |
+| `defaultGain` | number | Fallback event velocity when an event omits `vel` (default `0.2`). |
+| `defaultDurSec` | number | Fallback note duration in seconds when an event omits `dur` and `durSec`. |
+
+### Source Types
+
+| `source.type` | Key Fields | Behavior |
+| --- | --- | --- |
+| `osc` | `wave`, `detuneCents`, `mainMix`, `bodyWave`, `bodyMix`, `bodyRatio`, `pitchStartMult`, `pitchDecay`, `startHz`, `endHz` | Standard Web Audio oscillator (`sine`, `triangle`, `sawtooth`, `square`) with optional detuned unison array, secondary body oscillator, and pitch envelope. |
+| `periodic` | `harmonics` (number array), plus `osc` options | Oscillator driven by a custom `PeriodicWave` built from Fourier sine harmonics. |
+| `fm` | `modRatio`, `modIndexPeak`, `modDecay` | Two-operator sine FM synthesizer with exponential modulation-index decay. |
+| `karplus` | `brightness` | Cached Karplus-Strong plucked-string buffer. |
+| `modal` | `modes` (`[{ ratio, gain, decay }]`), `exciterSec`, `exciterMix`, `exciterBright`, `pitchDrop`, `pitchDropSec` | Cached modal-resonator buffer with filtered noise exciter and optional pitch drop. |
+| `noise` | `loop`, `gain` | White-noise buffer source with randomized start offset. |
+| `metal` | `ratios` (number array), `multiplier`, `clusterGain` | Bank of square oscillators at `ratio * multiplier` Hz for cymbals and metallic percussion. |
+
+Transposition from the live `Pitch` slider applies to instruments whose source is not `noise` or `metal`, whose `source.startHz` is undefined, and whose instrument name is not `rim`.
+
+### Chain Stages
+
+Each object in `chain` has one of two types:
+
+- Filter stage: `{ type: 'filter', filterType, freq, freqEnd, qFactor, gainDb }`. When `freqEnd` is positive, the cutoff ramps exponentially from `freq` to `freqEnd` over the note's duration plus release tail.
+- Waveshaper stage: `{ type: 'shaper', curve, drive }`. `curve` selects `softClip` or `overdrive` (default `overdrive`).
+
+### Layer Options
+
+An instrument's `layer` object adds a secondary transient or body generator:
+
+- `{ type: 'noise', filter: { filterType, freq, qFactor }, gain, endGain, decay }`
+- `{ type: 'karplus', brightness, maxDur, gain, endGain, decay }`
+- `{ type: 'tone', wave, startHz, endHz, gain, decay, bypassChain }` (when `bypassChain` is true, routes directly to the instrument's post-chain bus)
+
+## Score
+
+`score` defines timing, patterns, and arrangement.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `bpm` | number | Yes | Nominal tempo in beats per minute. |
+| `swing` | number | No | Sixteenth-note swing offset on odd steps as a fraction of one sixteenth-note step. |
+| `eighthSwing` | number | No | Eighth-note swing offset on steps where `stepIndex % 4 === 2`. |
+| `jitterSeconds` | number | No | Deterministic per-step timing humanization in seconds. |
+| `patterns` | object | Yes | Map of pattern names to pattern definitions. |
+| `sections` | array | Yes | Ordered array of section objects `{ name, bars, tracks }`. |
+
+### Sections
+
+Each entry in `score.sections` has:
+
+- `name`: string identifier. Built-in display labels map `hookIntro` to `Intro Hook`, `verseA` to `Verse 1`, `verseB` to `Verse 2`, `chorusA` to `Chorus`, `bridge` to `Bridge`, and `chorusFinal` to `Final Chorus`; any other name displays verbatim.
+- `bars`: integer bar count for the section.
+- `tracks`: array of pattern references active during the section. Each item is either a pattern name string or `{ pattern, fromBar, toBar }` where `fromBar` is inclusive and `toBar` is exclusive (0-based within the section). Patterns shorter than the section loop modulo their own length.
+
+### Pattern Formats
+
+Each entry in `score.patterns` uses one of four formats.
+
+#### 1. Grid Pattern (`grid`)
+
+Step-sequencer string for drums and single-pitch parts. Whitespace is ignored and `|` checks alignment on 16-step bar boundaries.
+
+- `.` or `-`: rest (advance 1 step)
+- `X`: accent hit (`accentVel`, default `vel * 1.25`)
+- `x`: normal hit (`vel`, default `0.25`)
+- `o`: soft hit (`softVel`, default `vel * 0.65`)
+- `g`: ghost hit (`ghostVel`, default `vel * 0.25`)
+
+Optional fields: `inst` (required), `vel`, `accentVel`, `softVel`, `ghostVel`, `dur` (in steps), `durSec`, `accentDurSec`, `softDurSec`, `ghostDurSec`, `note` (pitch name or MIDI number), `pan`, `panTo`, `duck`, and `bars`.
+
+#### 2. Note Pattern (`notes`)
+
+Whitespace-separated pitch tokens for melodies, basslines, and chords. `|` checks 16-step barline alignment.
+
+- Pitch: `[A-G][#b]?<octave>` (for example `C4`, `F#3`, `Bb2`).
+- Rest: `.` (1 step) or `.<steps>` (for example `.4`).
+- Duration: `:<steps>` (sound duration and step advance are equal) or `:<dur>+<advance>` (sound duration differs from step advance, for example `A3:1.5+2`).
+- Velocity override: `@<number>` at the end of a token (for example `E5:4@0.28`).
+- Chord: `[C4,E4,G4]:8` (uses `strum` in seconds if set; negative `strum` strums top-down).
+- Pitch bend: `E4>G4:4` or `E4>G4~0.15:4` (explicit bend duration in seconds, or pattern `bendSec`, default `0.12`).
+- Grace note: `D4/E4:4` (uses `graceOffset`, `graceDur`, and `graceVelRatio`).
+
+Optional fields: `inst` (required), `vel` (default `0.2`), `gate` (duration multiplier, default `1.0`), `dur` (default step duration when `:N` is omitted), `strum`, `bendSec`, `graceOffset`, `graceDur`, `graceVelRatio`, `pan`, `panTo`, and `bars`.
+
+#### 3. Raw Event Pattern (`events`)
+
+Object `{ bars, events }` where each event is an object with `at` (0-based step index), `inst`, and optional fields: `note` (MIDI number) or `notes` (MIDI number array), `vel`, `dur` (steps) or `durSec` (seconds), `strum`, `bendTo`, `bendSec`, `grace`, `graceOffset`, `graceDur`, `graceVelRatio`, `pan`, `panTo`, and `duck` (`{ bus, depth, release }`).
+
+#### 4. Composite Pattern (`tracks`)
+
+Object `{ bars, tracks }` where `tracks` is an array of nested `grid`, `notes`, `events`, or `tracks` pattern definitions merged into one pattern.
+
+## Minimal Example
+
+```javascript
+(function (rootScope) {
+  'use strict';
+
+  rootScope.AudioEngine.registerSong({
+    id: 'minimal-pulse',
+    title: 'Minimal Pulse',
+    style: 'Synth Demo',
+    keyLabel: 'C minor',
+    reverbSend: 0.25,
+    delaySend: 0.15,
+    instruments: {
+      kick: {
+        source: { type: 'osc', wave: 'sine', startHz: 130, endHz: 42, pitchDecay: 0.08 },
+        env: { attack: 0.002, holdRatio: 0.2, sustainRatio: 0.5, release: 0.12 },
+        bus: 'dry',
+      },
+      bass: {
+        source: { type: 'osc', wave: 'sawtooth' },
+        chain: [{ type: 'filter', filterType: 'lowpass', freq: 900, freqEnd: 260, qFactor: 1.5 }],
+        env: { attack: 0.005, holdRatio: 0.6, sustainRatio: 0.8, release: 0.04 },
+        bus: 'dry',
+      },
+    },
+    score: {
+      bpm: 120,
+      patterns: {
+        drums: { inst: 'kick', vel: 0.6, durSec: 0.18, grid: 'X... X... X... X...' },
+        bassline: { inst: 'bass', vel: 0.28, gate: 0.85, notes: 'C2:2 .2 C2:2 Eb2:2 G2:2 .2 F2:2 G2:2' },
+      },
+      sections: [
+        { name: 'hookIntro', bars: 4, tracks: ['drums', 'bassline'] },
+      ],
+    },
+  });
+}(typeof window !== 'undefined' ? window : globalThis));
+```
+
+## Adding a Song to the Lab
+
+1. Save the file as `songs/<id>.js` (in this repository or in a parent repository's `songs/` folder).
+2. Add `'<id>.js'` to `window.MUSIC_LAB_CATALOG` in `songs/catalog.js`.
+3. Run `node update-metrics.js --detach --song <id>` (add `--songs-dir <path>` when measuring songs outside this repository) to populate the cached `metrics` field in the background without blocking the user. Agent note: the user never wants to wait for `update-metrics.js`; always run it off the main thread.

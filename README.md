@@ -1,0 +1,67 @@
+# Procedural Music Lab
+
+Procedural Music Lab is a browser-based Web Audio synthesizer, player, and analyzer for declarative procedural songs.
+An engineer opens the page in a browser, selects a track or clicks `Play All`, and auditions real-time stereo audio without pre-rendering audio files.
+The page displays per-track tempo, duration, script size, loudness (ITU-R BS.1770-4 / EBU R128), and 31-band 1/3-octave spectra, and exports shareable links, 192 kbps MP3 files, and printable SVG sheet music HTML.
+
+## Quick Start
+
+Hosted demo (no local server required): https://andyrosa.github.io/procedural-music-lab/
+
+Prerequisites for running from this repository:
+
+- A browser with Web Audio API support (`AudioContext`, `OfflineAudioContext`, `StereoPannerNode`, `ConvolverNode`, and `DynamicsCompressorNode`).
+- Python 3 (or any static HTTP server) when `KB` script sizes or HTTP share links are needed.
+
+Start a local HTTP server from the repository root:
+
+```powershell
+python -m http.server 8000
+```
+
+Open `http://127.0.0.1:8000/` in a browser and click `Play All` or any row's `Loop` button.
+By default the page loads `songs/catalog.js` next to `index.html` (the five built-in instrument demos: `Lead Guitar`, `Rhythm Guitar`, `Bass`, `Drum Kit`, and `Concert Piano`) and displays `BPM`, `Length`, `KB`, `LUFS-I`, `LUFS-M`, and `1/3-Oct` columns.
+Three song sources are supported from the topbar and URL parameters:
+
+- Same path as `index.html`: default `songs/catalog.js` (or `?catalog=<path>`).
+- Local folder on disk: click `Folder...` to load every `.js` song file in a local directory without requiring a `catalog.js` file (export with `Download MP3` or `Download Sheet`; `Copy link` is disabled for local folders because browsers hide local paths).
+- Public GitHub or direct `.js` URL: enter `owner/repo/songs`, `https://github.com/owner/repo/tree/main/songs`, or a single `.js` file URL in `Source` and click `Load`, or open `?gh=owner/repo/songs` or `?song=<url>` directly; `Copy link` copies a self-contained `?song=<url>` link with no `catalog.js` required.
+
+Clicking `Loop` on a track highlights that row, enables the seek, `BPM`, and `Pitch` sliders, shows the active song title and section in the top-right status area, and starts stereo playback.
+
+Platform and launch limits:
+
+- Verified on Windows with Chrome over local HTTP and `file://`; macOS, Linux, Firefox, and Safari are untested.
+- Opening `index.html` directly over `file://` works for playback, loudness display, spectra, MP3 export, and sheet music export, but skips HTTP resource timing and blocks `fetch` requests for local song scripts so the `KB` column displays `Not available` and `Copy link` copies a local `file://` URL.
+- Direct share links (`?song=<Title-or-URL>` with optional `&inst=<comma-separated-instruments>`, `&gh=<owner/repo/path>`, or `&catalog=<path>`) wait for a click or key press when browser autoplay policies block unprompted audio.
+
+Result and export limits:
+
+- `LUFS-I`, `LUFS-M`, and `1/3-Oct` values come from cached `metrics` stored in each `songs/<id>.js` file and verified against hashes of `audio-engine.js` and the song definition; if either file changes without re-measuring, those cells display `Stale`.
+- Cell colors in `BPM`, `Length`, `KB`, `LUFS-I`, and `LUFS-M` mark distance from the catalog median (blue is below the median band, white is within the band, and orange is above the band), not pass/fail limits.
+- Each `1/3-Oct` chart spans 20 Hz to 20 kHz across 31 ISO 266 bands over a 48 dB range normalized to that track's own peak band, so bar heights show tonal balance rather than loudness relative to other tracks.
+- The `BPM` and `Pitch` sliders alter live playback only; `Download MP3` (client-side 44.1 kHz, 192 kbps encoding via `lame.min.js`) and `Download Sheet` render at the song's nominal tempo and pitch, while `Download MP3` applies the track's selected instrument mutes from the `Inst` menu.
+
+## Updating Cached Metrics
+
+After editing [audio-engine.js](audio-engine.js) or any song file, refresh cached `LUFS-I`, `LUFS-M`, and `1/3-Oct` measurements with [update-metrics.js](update-metrics.js) (requires Node.js and Chrome or Edge):
+
+```powershell
+node update-metrics.js --check
+node update-metrics.js --detach
+```
+
+Agent note: the user never wants to wait for `update-metrics.js`. Always run it on a separate background subagent (preferred inside short-lived agent command shells) or with `--detach` from a persistent terminal, and respond immediately without waiting for it to finish.
+
+Pass `--detach` to run measurements in a detached background process, `--songs-dir <path>` to measure songs in another directory, `--song <id>` to measure one track, or `--browser <path>` when Chrome or Edge is not in a default Windows path (required on macOS and Linux, both untested).
+
+## Song Format
+
+See [song-format.md](song-format.md) for the declarative song schema, `catalog.js` manifest format, instrument patch types, pattern notation (`grid`, `notes`, `events`, and `tracks`), and steps for adding a track.
+
+## TODO
+
+- Add pitch-relative filter cutoffs (`freqMult` and `freqEndMult` relative to each note's frequency) to `applyFilterChain` in [audio-engine.js](audio-engine.js) so one acoustic patch tracks naturally across all 88 keys.
+- Ship a verified instrument preset library (`presets.js` or `AudioEngine.PRESETS`) containing vetted patches for concert piano, lead guitar, rhythm guitar, bass, and the 12-piece left-to-right drum kit.
+- Add a static song linter (`check-songs.js`) that flags fixed lowpass cutoffs below a track's highest played note, excessive `overdrive` + `busGain` combinations, and misaligned barlines before rendering audio.
+- Document known synthesis pitfalls (such as `OVERDRIVE_DRIVE = 4.6` gain scaling and register-dependent filter/harmonic voicing) in [song-format.md](song-format.md).
