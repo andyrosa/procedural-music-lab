@@ -292,6 +292,12 @@
       text-align: right;
     }
 
+    .col-description {
+      white-space: normal;
+      max-width: 340px;
+      color: var(--muted);
+    }
+
     .col-bpm {
       font-variant-numeric: tabular-nums;
       text-align: right;
@@ -691,9 +697,10 @@
         padding: 5px 12px;
       }
 
-      .col-style {
+      .col-description {
         order: 6;
         flex: 0 0 100%;
+        max-width: none;
         color: var(--muted);
         font-size: 12px;
       }
@@ -786,7 +793,7 @@
           <tr>
             <th class="col-num">#</th>
             <th>Title</th>
-            <th>Style</th>
+            <th>Description</th>
             <th class="col-bpm">BPM</th>
             <th class="col-bpm">Length</th>
             <th class="col-bpm">KB</th>
@@ -1491,9 +1498,9 @@
           titleCell.className = 'col-title';
           titleCell.textContent = song.title;
 
-          const styleCell = document.createElement('td');
-          styleCell.className = 'col-style';
-          styleCell.textContent = song.style;
+          const descCell = document.createElement('td');
+          descCell.className = 'col-description';
+          descCell.textContent = song.description;
 
           const bpmCell = document.createElement('td');
           bpmCell.className = 'col-bpm col-spec';
@@ -1585,7 +1592,7 @@
 
           tableRow.appendChild(numCell);
           tableRow.appendChild(titleCell);
-          tableRow.appendChild(styleCell);
+          tableRow.appendChild(descCell);
           tableRow.appendChild(bpmCell);
           tableRow.appendChild(lengthCell);
           tableRow.appendChild(sizeCell);

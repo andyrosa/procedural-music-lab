@@ -1173,12 +1173,11 @@
       index: songIndex,
       id: songDef.id,
       title: songDef.title,
-      style: songDef.style,
+      description: songDef.description || songDef.synthesisSummary || songDef.style || '',
       bpm: songDef.score.bpm,
       keyLabel: songDef.keyLabel,
       totalBars: compiled.totalBars,
       totalSteps: totalSteps,
-      synthesisSummary: songDef.synthesisSummary,
       instruments: Object.keys(songDef.instruments),
       loopDurationSeconds: totalSteps * sixteenthSeconds,
       metrics: songDef.metrics || null,
@@ -1312,7 +1311,7 @@
         totalSongs: SONG_DESCRIPTORS.length,
         songId: desc ? desc.id : '',
         title: desc ? desc.title : '',
-        style: desc ? desc.style : '',
+        description: desc ? desc.description : '',
         bpm: effectiveBpm,
         transposeSemitones: state.transposeSemitones,
         keyLabel: desc ? desc.keyLabel : '',
@@ -2264,6 +2263,7 @@
     delete audioFields.title;
     delete audioFields.style;
     delete audioFields.keyLabel;
+    delete audioFields.description;
     delete audioFields.synthesisSummary;
     return {
       engineHash: computeEngineHash(),
@@ -2863,14 +2863,15 @@
     const instrumentOrder = Object.keys(songDef.instruments);
     const systemsMarkup = buildSheetMusicSvgSystems(bars, instrumentOrder, songDef.instruments);
     const titleText = escapeHtmlText(songDef.title);
-    const metaParts = [songDef.style, songDef.keyLabel, songDef.score.bpm + ' BPM', bars.length + ' bars'];
+    const metaParts = [songDef.keyLabel, songDef.score.bpm + ' BPM', bars.length + ' bars'];
     const swingLabel = formatSwingLabel(songDef.score);
     if (swingLabel) {
       metaParts.push(swingLabel);
     }
     const metaText = escapeHtmlText(metaParts.join(' | '));
-    const summaryMarkup = songDef.synthesisSummary
-      ? ('  <p class="summary">' + escapeHtmlText(songDef.synthesisSummary) + '</p>')
+    const descriptionText = songDef.description || songDef.synthesisSummary || '';
+    const summaryMarkup = descriptionText
+      ? ('  <p class="summary">' + escapeHtmlText(descriptionText) + '</p>')
       : '';
 
     return [

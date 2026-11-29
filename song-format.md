@@ -23,9 +23,8 @@ Wrap each song file in an immediately invoked function expression (IIFE) and cal
 | --- | --- | --- | --- |
 | `id` | string | Yes | Unique kebab-case identifier matching the filename `songs/<id>.js`. |
 | `title` | string | Yes | Display title shown in the table, status bar, sheet music, and `?song=` query parameter. |
-| `style` | string | Yes | Genre or style label shown in the table and sheet music header. |
 | `keyLabel` | string | Yes | Key signature label shown in the sheet music header (for example `A minor`). |
-| `synthesisSummary` | string | No | Short description of the track's synthesis approach. |
+| `description` | string | No | Short description of the track shown in the table `Description` column and sheet music subtitle. |
 | `reverbSend` | number | Yes | Gain (0.0 to 1.0) sent from the `wet`, `delay`, and `pump` buses to the stereo convolution reverb. |
 | `delaySend` | number | Yes | Gain (0.0 to 1.0) sent from the `delay` bus to the stereo ping-pong delay. |
 | `metrics` | object | No | Cached measurement block written by [update-metrics.js](update-metrics.js): `{ engineHash, songHash, integratedLufs, maxMomentaryLufs, spectrum }`. |
@@ -156,8 +155,8 @@ Object `{ bars, tracks }` where `tracks` is an array of nested `grid`, `notes`, 
   rootScope.AudioEngine.registerSong({
     id: 'minimal-pulse',
     title: 'Minimal Pulse',
-    style: 'Synth Demo',
     keyLabel: 'C minor',
+    description: 'Sine pitch-drop kick and resonant lowpass sawtooth bass',
     reverbSend: 0.25,
     delaySend: 0.15,
     instruments: {

@@ -4,9 +4,8 @@
   rootScope.AudioEngine.registerSong({
     id: 'rhythm-guitar',
     title: 'Rhythm Guitar',
-    style: 'Instrument Demo',
     keyLabel: 'C major',
-    synthesisSummary: 'Overdriven detuned rhythm guitar with pick attack playing a C3-C4 scale',
+    description: 'Overdriven detuned rhythm guitar with pick attack playing a C3-C4 scale',
     metrics: { engineHash: '22863c06', songHash: '968749c0', integratedLufs: -15.5, maxMomentaryLufs: -14.0, spectrum: [77, 73, 65, 62, 56, 50, 45, 45, 94, 100, 98, 95, 78, 74, 71, 59, 63, 58, 52, 43, 33, 24, 14, 0, 0, 0, 0, 0, 0, 0, 0] },
     reverbSend: 0.22,
     delaySend: 0.0,

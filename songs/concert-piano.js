@@ -4,9 +4,8 @@
   rootScope.AudioEngine.registerSong({
     id: 'concert-piano',
     title: 'Concert Piano',
-    style: 'Piano Soundcheck',
     keyLabel: 'C major',
-    synthesisSummary: 'Modal concert grand piano with register-matched high (C8-C7), center (C5-C4), and low (C2-C1) string and hammer voicing',
+    description: 'Modal concert grand piano with register-matched high (C8-C7), center (C5-C4), and low (C2-C1) string and hammer voicing',
     metrics: { engineHash: '22863c06', songHash: 'adb31b17', integratedLufs: -16.1, maxMomentaryLufs: -13.2, spectrum: [69, 80, 85, 87, 89, 94, 97, 99, 100, 97, 96, 95, 100, 94, 94, 84, 80, 80, 68, 66, 59, 68, 65, 58, 41, 36, 34, 15, 9, 0, 0] },
     reverbSend: 0.34,
     delaySend: 0.0,

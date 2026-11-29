@@ -4,9 +4,8 @@
   rootScope.AudioEngine.registerSong({
     id: 'drum-kit',
     title: 'Drum Kit',
-    style: 'Instrument Demo',
     keyLabel: 'Unpitched',
-    synthesisSummary: 'Twelve-voice rock drum kit with cowbell swept left to right, one section per drum piece',
+    description: 'Twelve-voice rock drum kit with cowbell swept left to right, one section per drum piece',
     metrics: { engineHash: '22863c06', songHash: 'a59bdee0', integratedLufs: -17.8, maxMomentaryLufs: -11.4, spectrum: [53, 65, 70, 80, 86, 92, 97, 100, 97, 86, 82, 79, 60, 52, 60, 45, 64, 54, 34, 33, 47, 49, 34, 32, 32, 32, 30, 25, 20, 9, 0] },
     reverbSend: 0.22,
     delaySend: 0.0,

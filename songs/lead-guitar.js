@@ -4,9 +4,8 @@
   rootScope.AudioEngine.registerSong({
     id: 'lead-guitar',
     title: 'Lead Guitar',
-    style: 'Instrument Demo',
     keyLabel: 'C major',
-    synthesisSummary: 'Overdriven lead guitar with pick attack, vibrato, and stereo delay playing a C4-C5 scale',
+    description: 'Overdriven lead guitar with pick attack, vibrato, and stereo delay playing a C4-C5 scale',
     metrics: { engineHash: '22863c06', songHash: 'f86277a0', integratedLufs: -13.7, maxMomentaryLufs: -12.5, spectrum: [73, 69, 61, 58, 51, 44, 39, 34, 27, 26, 36, 95, 100, 98, 94, 79, 81, 80, 75, 77, 69, 61, 52, 38, 25, 10, 0, 0, 0, 0, 0] },
     reverbSend: 0.22,
     delaySend: 0.14,

@@ -4,9 +4,8 @@
   rootScope.AudioEngine.registerSong({
     id: 'bass',
     title: 'Bass',
-    style: 'Instrument Demo',
     keyLabel: 'C major',
-    synthesisSummary: 'Electric bass guitar with pluck transient and lowpass filter sweep playing a C2-C3 scale',
+    description: 'Electric bass guitar with pluck transient and lowpass filter sweep playing a C2-C3 scale',
     metrics: { engineHash: '22863c06', songHash: 'd8110317', integratedLufs: -12.1, maxMomentaryLufs: -11.0, spectrum: [44, 46, 47, 50, 77, 97, 100, 97, 91, 68, 60, 59, 54, 51, 47, 39, 33, 24, 15, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
     reverbSend: 0.12,
     delaySend: 0.0,
