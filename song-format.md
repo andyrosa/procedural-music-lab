@@ -21,8 +21,8 @@ Wrap each song file in an immediately invoked function expression (IIFE) and cal
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `id` | string | Yes | Unique kebab-case identifier matching the filename `songs/<id>.js`. |
-| `title` | string | Yes | Display title shown in the table, status bar, sheet music, and `?song=` query parameter. |
+| `id` | string | Yes | Unique kebab-case identifier matching the song `title` and filename `songs/<id>.js`. |
+| `title` | string | Yes | Display title shown in the table, status bar, sheet music, and `?song=` query parameter; its kebab-case form must match `id` and `songs/<id>.js`. |
 | `keyLabel` | string | Yes | Key signature label shown in the sheet music header (for example `A minor`). |
 | `description` | string | No | Short description of the track shown in the table `Description` column and sheet music subtitle. |
 | `reverbSend` | number | Yes | Gain (0.0 to 1.0) sent from the `wet`, `delay`, and `pump` buses to the stereo convolution reverb. |
@@ -46,6 +46,10 @@ Each entry under `instruments.<name>` defines a synthesizer patch.
 
 | Field | Type | Description |
 | --- | --- | --- |
+| `preset` | string | Optional name of a reusable preset registered in `instruments/<preset>.js` via `AudioEngine.registerPreset` (such as `bank-concert-piano` in [bank-concert-piano.js](instruments/bank-concert-piano.js)). Any sibling fields override the cloned preset (nested `source` fields merge shallowly). |
+| `description` | string | Optional description of the instrument synthesis model shown with its paper citation in the UI. |
+| `sourcePaperUrl` | string | Optional HTTP/HTTPS URL to the source paper for the instrument model. |
+| `sourcePaperLabel` | string | Optional display text for `sourcePaperUrl` (defaults to the URL). |
 | `source` | object | Sound generator specification (see Source Types). |
 | `env` | object | Amplitude envelope: `{ attack, holdRatio, sustainRatio, release }` (defaults: `0.006`, `0.72`, `0.85`, `0.04`). |
 | `chain` | array | Ordered filter and waveshaper stages applied after the source. |
@@ -69,6 +73,9 @@ Each entry under `instruments.<name>` defines a synthesizer patch.
 | `modal` | `modes` (`[{ ratio, gain, decay }]`), `exciterSec`, `exciterMix`, `exciterBright`, `pitchDrop`, `pitchDropSec` | Cached modal-resonator buffer with filtered noise exciter and optional pitch drop. |
 | `noise` | `loop`, `gain` | White-noise buffer source with randomized start offset. |
 | `metal` | `ratios` (number array), `multiplier`, `clusterGain` | Bank of square oscillators at `ratio * multiplier` Hz for cymbals and metallic percussion. |
+| `bankPiano` | `soundboardMix` | `AudioWorklet` modal grand piano (Bank, Zambon, and Fontana 2010) with stiff-string inharmonicity, dual-polarization two-stage decay, felt-hammer dynamics, phantom partials, and soundboard convolution (requires HTTPS or localhost). |
+| `acousticGuitar` | `pluckPos`, `bodyMix` | `AudioWorklet` extended digital waveguide acoustic guitar (Valimaki et al. 1996) with dual-polarization strings, Thiran fractional-delay tuning, pluck-position comb excitation, and guitar-body convolution (requires HTTPS or localhost). |
+| `waveguideBass` | `style` (`finger`, `pick`, `slap`), `pluckPos` | `AudioWorklet` extended digital waveguide electric bass (Valimaki et al. 1996) with dual-polarization strings, Thiran fractional-delay tuning, magnetic pickup comb filtering, and finger/pick/slap excitations (requires HTTPS or localhost). |
 
 Transposition from the live `Pitch` slider applies to instruments whose source is not `noise` or `metal`, whose `source.startHz` is undefined, and whose instrument name is not `rim`.
 

@@ -2,10 +2,10 @@
   'use strict';
 
   rootScope.MUSIC_LAB_CATALOG = [
-    'lead-guitar.js',
-    'rhythm-guitar.js',
-    'bass.js',
-    'drum-kit.js',
-    'concert-piano.js',
+    'bank-concert-piano-smoke-test.js',
+    'acoustic-guitar-smoke-test.js',
+    'electric-bass-smoke-test.js',
+    'accidental-sick-bass.js',
+    'rock-drum-kit-smoke-test.js',
   ];
 }(typeof window !== 'undefined' ? window : globalThis));

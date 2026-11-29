@@ -16,6 +16,8 @@
       --active-row: #1b2d45;
       --danger: #e05260;
       --danger-bg: #361920;
+      --ok: #4cd97b;
+      --warn: #f0b44c;
       --cluster-under: #64b5f6;
       --cluster-center: #e6ecf5;
       --cluster-over: #ff8a65;
@@ -77,6 +79,67 @@
       border-top: 1px solid #222b3a;
     }
 
+    .topbar-diag {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 18px;
+      padding-top: 7px;
+      border-top: 1px solid #222b3a;
+      font-size: 11px;
+      color: var(--muted);
+      user-select: text;
+    }
+
+    .diag-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+
+    .diag-label {
+      color: var(--muted);
+    }
+
+    .diag-value {
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .diag-value.is-ok {
+      color: var(--ok);
+    }
+
+    .diag-value.is-warn {
+      color: var(--warn);
+    }
+
+    .diag-peak-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .diag-meter {
+      display: inline-block;
+      width: 56px;
+      height: 7px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      overflow: hidden;
+      vertical-align: middle;
+    }
+
+    .diag-meter-fill {
+      display: block;
+      width: 0%;
+      height: 100%;
+      background: var(--accent);
+    }
+
     .topbar-sliders {
       display: flex;
       align-items: center;
@@ -89,6 +152,7 @@
       font-size: 16px;
       font-weight: 600;
       letter-spacing: 0.2px;
+      touch-action: manipulation;
     }
 
     button {
@@ -298,6 +362,22 @@
       color: var(--muted);
     }
 
+    .desc-meta {
+      display: block;
+      margin-top: 2px;
+      font-size: 11px;
+      color: var(--text);
+    }
+
+    .desc-paper-link {
+      color: var(--accent);
+      text-decoration: underline;
+    }
+
+    .desc-paper-link:hover {
+      color: #82c4ff;
+    }
+
     .col-bpm {
       font-variant-numeric: tabular-nums;
       text-align: right;
@@ -360,7 +440,7 @@
       z-index: 1000;
       display: flex;
       flex-direction: column;
-      min-width: 112px;
+      min-width: 120px;
       padding: 4px;
       gap: 2px;
       background: var(--panel);
@@ -373,15 +453,24 @@
       display: none;
     }
 
-    .share-menu button {
+    .share-menu button,
+    .share-menu a {
+      display: block;
       width: 100%;
       text-align: left;
-      border-color: transparent;
+      border: 1px solid transparent;
+      border-radius: 4px;
       background: transparent;
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 500;
+      text-decoration: none;
       padding: 5px 9px;
+      cursor: pointer;
     }
 
-    .share-menu button:hover {
+    .share-menu button:hover,
+    .share-menu a:hover {
       background: var(--panel-alt);
       border-color: var(--accent);
     }
@@ -531,6 +620,14 @@
       }
 
       button {
+        min-height: 36px;
+        padding: 6px 12px;
+        font-size: 13px;
+      }
+
+      .share-menu a {
+        display: flex;
+        align-items: center;
         min-height: 36px;
         padding: 6px 12px;
         font-size: 13px;
@@ -733,6 +830,22 @@
         letter-spacing: 0.3px;
         margin-bottom: 1px;
       }
+
+      .topbar-diag:not(.is-hidden) {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 4px 10px;
+        padding-top: 6px;
+      }
+
+      .diag-item-peak {
+        grid-column: 1 / -1;
+      }
+
+      .diag-meter {
+        flex: 1 1 auto;
+        max-width: 120px;
+      }
     }
   </style>
 </head>
@@ -740,11 +853,10 @@
   <div class="container">
     <header class="topbar">
       <div class="topbar-top">
-        <h1>Procedural Music Lab</h1>
+        <h1 id="appTitle">Procedural Music Lab</h1>
         <div class="topbar-transport">
-          <button type="button" id="playBtn" class="primary" aria-pressed="false">Play All</button>
-          <button type="button" id="nextBtn" class="is-hidden">Next</button>
-          <button type="button" id="pauseBtn" class="stop-btn is-hidden">Pause</button>
+          <button type="button" id="transportPrimaryBtn" class="primary">Play All</button>
+          <button type="button" id="transportSecondaryBtn" class="is-hidden">Next</button>
           <label class="catalog-group" for="sourceInput">
             <span>Source</span>
             <input type="text" id="sourceInput" placeholder="owner/repo/songs or URL" aria-label="GitHub repo, folder, or song URL">
@@ -783,6 +895,31 @@
           </label>
         </div>
       </div>
+      <div id="diagPanel" class="topbar-diag is-hidden" aria-label="Web Audio diagnostics">
+        <span class="diag-item">
+          <span class="diag-label">Context</span>
+          <span id="diagContext" class="diag-value">uninitialized</span>
+        </span>
+        <span class="diag-item">
+          <span class="diag-label">Session</span>
+          <span id="diagSession" class="diag-value">unsupported</span>
+        </span>
+        <span class="diag-item">
+          <span class="diag-label">Rate</span>
+          <span id="diagRate" class="diag-value">Not available</span>
+        </span>
+        <span class="diag-item">
+          <span class="diag-label">Clock</span>
+          <span id="diagClock" class="diag-value">0.0 s</span>
+        </span>
+        <span class="diag-item diag-item-peak">
+          <span class="diag-label">Peak</span>
+          <span class="diag-peak-wrap">
+            <span class="diag-meter" aria-hidden="true"><span id="diagMeterFill" class="diag-meter-fill"></span></span>
+            <span id="diagPeak" class="diag-value">-inf dBFS</span>
+          </span>
+        </span>
+      </div>
     </header>
 
     <div id="errorBanner" class="error-banner is-hidden" role="alert"></div>
@@ -813,6 +950,7 @@
   <div id="shareMenu" class="share-menu is-hidden" role="menu">
     <button type="button" id="shareMenuLink" role="menuitem">Copy link</button>
     <button type="button" id="shareMenuMp3" role="menuitem">Download MP3</button>
+    <a id="shareMenuOpenSheet" role="menuitem" href="index.html?view=sheet" target="_blank" rel="noopener">Open Sheet</a>
     <button type="button" id="shareMenuSheet" role="menuitem">Download Sheet</button>
   </div>
 
@@ -834,6 +972,9 @@
 
   <script src="lame.min.js"></script>
   <script src="audio-engine.js"></script>
+  <script src="instruments/bank-concert-piano.js"></script>
+  <script src="instruments/acoustic-guitar.js"></script>
+  <script src="instruments/electric-bass.js"></script>
   <script>
     (function () {
       'use strict';
@@ -841,6 +982,7 @@
       const PERCENT_SCALE = 100;
       const BYTES_PER_KB = 1024;
       const DEFAULT_CATALOG_PATH = 'songs/catalog.js';
+      const VIEW_MODE_SHEET = 'sheet';
       const audioEngine = window.AudioEngine;
       if (!audioEngine) {
         throw new Error('AudioEngine failed to load.');
@@ -849,6 +991,7 @@
       const requestedCatalogParam = pageParams.get('catalog');
       const requestedGhParam = pageParams.get('gh');
       const requestedSongParam = pageParams.get('song');
+      const requestedViewParam = (pageParams.get('view') || '').trim().toLowerCase();
       let activeSourceKind = 'builtin';
       let activeCatalogParam = requestedCatalogParam || '';
       let activeGhParam = requestedGhParam || '';
@@ -857,9 +1000,16 @@
       const songFileSizesBytes = [];
       const activeBlobUrls = [];
 
-      const playBtn = document.getElementById('playBtn');
-      const nextBtn = document.getElementById('nextBtn');
-      const pauseBtn = document.getElementById('pauseBtn');
+      const appTitle = document.getElementById('appTitle');
+      const diagPanel = document.getElementById('diagPanel');
+      const diagContext = document.getElementById('diagContext');
+      const diagSession = document.getElementById('diagSession');
+      const diagRate = document.getElementById('diagRate');
+      const diagClock = document.getElementById('diagClock');
+      const diagMeterFill = document.getElementById('diagMeterFill');
+      const diagPeak = document.getElementById('diagPeak');
+      const transportPrimaryBtn = document.getElementById('transportPrimaryBtn');
+      const transportSecondaryBtn = document.getElementById('transportSecondaryBtn');
       const sourceInput = document.getElementById('sourceInput');
       const sourceLoadBtn = document.getElementById('sourceLoadBtn');
       const folderBrowseBtn = document.getElementById('folderBrowseBtn');
@@ -881,6 +1031,7 @@
       const shareMenu = document.getElementById('shareMenu');
       const shareMenuLink = document.getElementById('shareMenuLink');
       const shareMenuMp3 = document.getElementById('shareMenuMp3');
+      const shareMenuOpenSheet = document.getElementById('shareMenuOpenSheet');
       const shareMenuSheet = document.getElementById('shareMenuSheet');
       const instMenu = document.getElementById('instMenu');
       const instMenuRestart = document.getElementById('instMenuRestart');
@@ -945,14 +1096,10 @@
         if (!isActive) {
           isUserSeeking = false;
           updateRowHighlight(-1, false);
-          playBtn.classList.add('primary');
-          playBtn.classList.remove('is-mode-active');
-          playBtn.setAttribute('aria-pressed', 'false');
-          nextBtn.classList.add('is-hidden');
-          pauseBtn.classList.add('is-hidden');
-          pauseBtn.classList.add('stop-btn');
-          pauseBtn.classList.remove('primary');
-          setTextIfChanged(pauseBtn, 'Pause');
+          setTextIfChanged(transportPrimaryBtn, 'Play All');
+          transportPrimaryBtn.classList.add('primary');
+          transportPrimaryBtn.classList.remove('stop-btn');
+          transportSecondaryBtn.classList.add('is-hidden');
           seekControl.disabled = true;
           bpmControl.disabled = true;
           pitchControl.disabled = true;
@@ -975,15 +1122,11 @@
 
         const isPlayAll = Boolean(playerState.playAllMode);
         updateRowHighlight(playerState.songIndex, !isPlayAll);
-        playBtn.classList.toggle('is-mode-active', isPlayAll);
-        playBtn.classList.remove('primary');
-        playBtn.setAttribute('aria-pressed', isPlayAll ? 'true' : 'false');
-
-        nextBtn.classList.remove('is-hidden');
-        pauseBtn.classList.remove('is-hidden');
-        setTextIfChanged(pauseBtn, playerState.paused ? 'Resume' : 'Pause');
-        pauseBtn.classList.toggle('primary', playerState.paused);
-        pauseBtn.classList.toggle('stop-btn', !playerState.paused);
+        setTextIfChanged(transportPrimaryBtn, playerState.paused ? 'Resume' : 'Pause');
+        transportPrimaryBtn.classList.toggle('primary', playerState.paused);
+        transportPrimaryBtn.classList.toggle('stop-btn', !playerState.paused);
+        transportSecondaryBtn.classList.remove('is-hidden');
+        setTextIfChanged(transportSecondaryBtn, isPlayAll ? 'Next' : 'Play All');
         seekControl.disabled = false;
         bpmControl.disabled = false;
         pitchControl.disabled = false;
@@ -1064,6 +1207,38 @@
         return song.id + '-' + suffix + '.mp3';
       }
 
+      function buildSongShareUrl(songIndex, song, includeInst, viewMode) {
+        if (activeSourceKind === 'folder') {
+          return null;
+        }
+        const shareUrl = new URL(window.location.href);
+        shareUrl.search = '';
+        shareUrl.hash = '';
+        const directSongUrl = songShareUrls[songIndex];
+        if (directSongUrl) {
+          shareUrl.searchParams.set('song', directSongUrl);
+        } else {
+          if (activeCatalogParam) {
+            shareUrl.searchParams.set('catalog', activeCatalogParam);
+          }
+          shareUrl.searchParams.set('song', song.title);
+        }
+        if (includeInst) {
+          const mutedList = player.getMutedInstruments(songIndex);
+          if (mutedList.length > 0 && Array.isArray(song.instruments)) {
+            const mutedSet = new Set(mutedList);
+            const selectedInstruments = song.instruments.filter(function (instName) {
+              return !mutedSet.has(instName);
+            });
+            shareUrl.searchParams.set('inst', selectedInstruments.length > 0 ? selectedInstruments.join(',') : 'none');
+          }
+        }
+        if (viewMode) {
+          shareUrl.searchParams.set('view', viewMode);
+        }
+        return shareUrl.toString();
+      }
+
       function openShareMenu(songIndex, song, triggerButton) {
         if (activeShareTarget && activeShareTarget.button === triggerButton) {
           closeShareMenu();
@@ -1072,8 +1247,11 @@
         closeShareMenu();
         activeShareTarget = { songIndex: songIndex, song: song, button: triggerButton };
         triggerButton.setAttribute('aria-expanded', 'true');
+        const sheetShareUrl = buildSongShareUrl(songIndex, song, false, VIEW_MODE_SHEET);
         shareMenuLink.title = 'Copy link for ' + song.title;
         shareMenuMp3.title = 'Download ' + buildMp3FileName(songIndex, song);
+        shareMenuOpenSheet.href = sheetShareUrl || '#open-sheet';
+        shareMenuOpenSheet.title = 'Open sheet music for ' + song.title;
         shareMenuSheet.title = 'Download ' + song.id + '-sheet-music.html';
         shareMenu.classList.remove('is-hidden');
 
@@ -1104,31 +1282,11 @@
         const boundButton = activeShareTarget.button;
         closeShareMenu();
         clearError();
-        const shareUrl = new URL(window.location.href);
-        shareUrl.search = '';
-        shareUrl.hash = '';
-        const directSongUrl = songShareUrls[boundIndex];
-        if (activeSourceKind === 'folder') {
-          showError('Cannot copy a share link for a local folder. Use Download MP3, Download Sheet, or load from a public GitHub repo.');
+        const urlText = buildSongShareUrl(boundIndex, boundSong, true, '');
+        if (!urlText) {
+          showError('Cannot copy a share link for a local folder. Use Open Sheet, Download MP3, Download Sheet, or load from a public GitHub repo.');
           return;
         }
-        if (directSongUrl) {
-          shareUrl.searchParams.set('song', directSongUrl);
-        } else {
-          if (activeCatalogParam) {
-            shareUrl.searchParams.set('catalog', activeCatalogParam);
-          }
-          shareUrl.searchParams.set('song', boundSong.title);
-        }
-        const mutedList = player.getMutedInstruments(boundIndex);
-        if (mutedList.length > 0 && Array.isArray(boundSong.instruments)) {
-          const mutedSet = new Set(mutedList);
-          const selectedInstruments = boundSong.instruments.filter(function (instName) {
-            return !mutedSet.has(instName);
-          });
-          shareUrl.searchParams.set('inst', selectedInstruments.length > 0 ? selectedInstruments.join(',') : 'none');
-        }
-        const urlText = shareUrl.toString();
         const copyPromise = (navigator.clipboard && typeof navigator.clipboard.writeText === 'function')
           ? navigator.clipboard.writeText(urlText)
           : new Promise(function (resolve, reject) {
@@ -1186,6 +1344,31 @@
           boundButton.disabled = false;
           setTextIfChanged(boundButton, 'Share');
         });
+      });
+
+      shareMenuOpenSheet.addEventListener('click', function (clickEvent) {
+        if (!activeShareTarget) {
+          return;
+        }
+        const boundIndex = activeShareTarget.songIndex;
+        closeShareMenu();
+        clearError();
+        if (activeSourceKind !== 'folder') {
+          return;
+        }
+        clickEvent.preventDefault();
+        try {
+          const htmlText = audioEngine.renderSongSheetMusicHtml(boundIndex);
+          const sheetBlob = new Blob([htmlText], { type: 'text/html;charset=utf-8' });
+          const objectUrl = URL.createObjectURL(sheetBlob);
+          activeBlobUrls.push(objectUrl);
+          const openedWindow = window.open(objectUrl, '_blank', 'noopener');
+          if (!openedWindow) {
+            showError('Browser blocked opening the sheet music tab. Allow pop-ups or use Download Sheet.');
+          }
+        } catch (sheetError) {
+          showError('Sheet open failed: ' + (sheetError && sheetError.message ? sheetError.message : String(sheetError)));
+        }
       });
 
       shareMenuSheet.addEventListener('click', function () {
@@ -1500,7 +1683,28 @@
 
           const descCell = document.createElement('td');
           descCell.className = 'col-description';
-          descCell.textContent = song.description;
+          descCell.appendChild(document.createTextNode(song.description));
+          if (Array.isArray(song.instrumentCitations) && song.instrumentCitations.length > 0) {
+            for (let citeIdx = 0; citeIdx < song.instrumentCitations.length; citeIdx++) {
+              const cite = song.instrumentCitations[citeIdx];
+              if (!cite || !/^https?:\/\//i.test(cite.url)) {
+                continue;
+              }
+              const metaLine = document.createElement('span');
+              metaLine.className = 'desc-meta';
+              if (cite.description) {
+                metaLine.appendChild(document.createTextNode(cite.description + ' '));
+              }
+              const paperLink = document.createElement('a');
+              paperLink.className = 'desc-paper-link';
+              paperLink.href = cite.url;
+              paperLink.target = '_blank';
+              paperLink.rel = 'noopener noreferrer';
+              paperLink.textContent = cite.label || cite.url;
+              metaLine.appendChild(paperLink);
+              descCell.appendChild(metaLine);
+            }
+          }
 
           const bpmCell = document.createElement('td');
           bpmCell.className = 'col-bpm col-spec';
@@ -1539,7 +1743,8 @@
             return function () {
               clearError();
               const currentState = player.getState();
-              if (currentState.playing && currentState.songIndex === boundIndex) {
+              const isLoopingThisSong = (currentState.playing || currentState.paused) && !currentState.playAllMode && currentState.songIndex === boundIndex;
+              if (isLoopingThisSong) {
                 player.stop();
               } else {
                 player.play(boundIndex);
@@ -1758,22 +1963,28 @@
         refreshSizeClusters();
       }
 
-      playBtn.addEventListener('click', function () {
+      transportPrimaryBtn.addEventListener('click', function () {
         clearError();
-        player.playAll();
-      });
-
-      nextBtn.addEventListener('click', function () {
-        clearError();
-        player.next();
-      });
-
-      pauseBtn.addEventListener('click', function () {
-        clearError();
-        if (player.getState().paused) {
+        const currentState = player.getState();
+        if (!currentState.playing && !currentState.paused) {
+          player.playAll();
+        } else if (currentState.paused) {
           player.resume();
         } else {
           player.pause();
+        }
+      });
+
+      transportSecondaryBtn.addEventListener('click', function () {
+        clearError();
+        const currentState = player.getState();
+        if (!currentState.playing && !currentState.paused) {
+          return;
+        }
+        if (currentState.playAllMode) {
+          player.next();
+        } else {
+          player.playAll();
         }
       });
 
@@ -1838,6 +2049,35 @@
       function isDirectSongUrl(songValue) {
         const trimmed = (songValue || '').trim();
         return /^https?:\/\//i.test(trimmed) || /\.js(\?.*)?$/i.test(trimmed);
+      }
+
+      function renderSheetFromQuery(forceSongIndex) {
+        const params = new URLSearchParams(window.location.search);
+        const requestedSong = params.get('song');
+        let matchedIndex = -1;
+        if (typeof forceSongIndex === 'number' && forceSongIndex >= 0) {
+          matchedIndex = forceSongIndex;
+        } else {
+          if (requestedSong === null) {
+            showError('Missing song parameter for sheet view.');
+            return false;
+          }
+          matchedIndex = findSongIndexByTitle(requestedSong);
+          if (matchedIndex === -1) {
+            showError('Unknown song: ' + requestedSong);
+            return false;
+          }
+        }
+        try {
+          const htmlText = audioEngine.renderSongSheetMusicHtml(matchedIndex);
+          document.open();
+          document.write(htmlText);
+          document.close();
+          return true;
+        } catch (sheetError) {
+          showError('Sheet render failed: ' + (sheetError && sheetError.message ? sheetError.message : String(sheetError)));
+          return false;
+        }
       }
 
       function autoPlayFromQuery(forceSongIndex) {
@@ -2037,6 +2277,7 @@
           const nextUrl = new URL(window.location.href);
           nextUrl.searchParams.delete('catalog');
           nextUrl.searchParams.delete('gh');
+          nextUrl.searchParams.delete('view');
           const keys = Object.keys(paramsMap);
           for (let keyIdx = 0; keyIdx < keys.length; keyIdx++) {
             const key = keys[keyIdx];
@@ -2049,12 +2290,17 @@
       }
 
       function finishCatalogRender(runAutoPlay, forceSongIndex) {
+        if (runAutoPlay && requestedViewParam === VIEW_MODE_SHEET) {
+          if (renderSheetFromQuery(forceSongIndex)) {
+            return;
+          }
+        }
         buildTableRows();
         populateTempoAndLengthClusters();
         populateSongSizes();
         populateSongLevels();
         renderPlayerState(player.getState());
-        if (runAutoPlay) {
+        if (runAutoPlay && requestedViewParam !== VIEW_MODE_SHEET) {
           autoPlayFromQuery(forceSongIndex);
         }
       }
@@ -2358,6 +2604,60 @@
 
       sourceResetBtn.addEventListener('click', function () {
         loadCatalogFromUrl(DEFAULT_CATALOG_PATH, true, false);
+      });
+
+      const DIAG_TAP_COUNT_REQUIRED = 3;
+      const DIAG_TAP_WINDOW_MS = 1200;
+      const DIAG_REFRESH_INTERVAL_MS = 150;
+      const DIAG_METER_MIN_DB = -60;
+      let diagTapCount = 0;
+      let diagLastTapMs = 0;
+      let diagRefreshTimerId = null;
+
+      function updateDiagnostics() {
+        const diag = player.getDiagnostics();
+        setTextIfChanged(diagContext, diag.contextState);
+        diagContext.classList.toggle('is-ok', diag.contextState === 'running');
+        diagContext.classList.toggle('is-warn', diag.contextState !== 'running' && diag.contextState !== 'uninitialized');
+
+        setTextIfChanged(diagSession, diag.audioSessionType);
+        diagSession.classList.toggle('is-ok', diag.audioSessionType === 'playback');
+        diagSession.classList.toggle('is-warn', diag.audioSessionType === 'ambient');
+
+        setTextIfChanged(diagRate, diag.sampleRate > 0 ? (diag.sampleRate + ' Hz') : 'Not available');
+        setTextIfChanged(diagClock, diag.currentTime.toFixed(1) + ' s');
+
+        if (diag.peakDbfs === null) {
+          setTextIfChanged(diagPeak, '-inf dBFS');
+          diagMeterFill.style.width = '0%';
+        } else {
+          setTextIfChanged(diagPeak, diag.peakDbfs.toFixed(1) + ' dBFS');
+          const meterRatio = Math.max(0, Math.min(1, (diag.peakDbfs - DIAG_METER_MIN_DB) / (-DIAG_METER_MIN_DB)));
+          diagMeterFill.style.width = Math.round(meterRatio * PERCENT_SCALE) + '%';
+        }
+      }
+
+      appTitle.addEventListener('click', function () {
+        const nowMs = Date.now();
+        if (nowMs - diagLastTapMs > DIAG_TAP_WINDOW_MS) {
+          diagTapCount = 0;
+        }
+        diagTapCount += 1;
+        diagLastTapMs = nowMs;
+        if (diagTapCount >= DIAG_TAP_COUNT_REQUIRED) {
+          diagTapCount = 0;
+          diagLastTapMs = 0;
+          const isOpen = diagPanel.classList.toggle('is-hidden') === false;
+          if (isOpen) {
+            updateDiagnostics();
+            if (diagRefreshTimerId === null) {
+              diagRefreshTimerId = window.setInterval(updateDiagnostics, DIAG_REFRESH_INTERVAL_MS);
+            }
+          } else if (diagRefreshTimerId !== null) {
+            window.clearInterval(diagRefreshTimerId);
+            diagRefreshTimerId = null;
+          }
+        }
       });
 
       setTextIfChanged(volumeValue, initialPercent + '%');

@@ -59,6 +59,103 @@
   const MP3_PCM_NEG_SCALE = 32768;
   const MP3_PCM_POS_SCALE = 32767;
   const OFFLINE_CHUNK_BARS = 4;
+  const SOUNDBOARD_DURATION_SECONDS = 0.22;
+  const SOUNDBOARD_MODES_HZ = [92, 138, 196, 274, 388, 540, 790, 1180, 1740];
+  const GUITAR_BODY_DURATION_SECONDS = 0.16;
+  const GUITAR_BODY_MODES_HZ = [98, 198, 392, 560, 820, 1240, 1950];
+  const WORKLET_PROCESSOR_BY_TYPE = {
+    bankPiano: 'bank-modal-piano-processor',
+    acousticGuitar: 'waveguide-acoustic-guitar-processor',
+    waveguideBass: 'waveguide-electric-bass-processor',
+  };
+  const WORKLET_SCRIPT_URL = (typeof document !== 'undefined' && document.currentScript && document.currentScript.src)
+    ? new URL('dsp-worklet.js', document.currentScript.src).href
+    : 'dsp-worklet.js';
+  const WORKLET_LOADED_BY_CTX = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  function songUsesWorklet(songDef) {
+    if (!songDef || !songDef.instruments) {
+      return false;
+    }
+    const instNames = Object.keys(songDef.instruments);
+    for (let nameIndex = 0; nameIndex < instNames.length; nameIndex++) {
+      const instSpec = songDef.instruments[instNames[nameIndex]];
+      if (instSpec && instSpec.source && WORKLET_PROCESSOR_BY_TYPE[instSpec.source.type]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function ensureWorkletLoaded(audioCtx) {
+    if (!audioCtx || !audioCtx.audioWorklet || typeof audioCtx.audioWorklet.addModule !== 'function') {
+      return Promise.reject(new Error('AudioWorklet requires HTTPS or http://localhost (unavailable over file://).'));
+    }
+    if (WORKLET_LOADED_BY_CTX && WORKLET_LOADED_BY_CTX.has(audioCtx)) {
+      return WORKLET_LOADED_BY_CTX.get(audioCtx);
+    }
+    const loadPromise = audioCtx.audioWorklet.addModule(WORKLET_SCRIPT_URL);
+    if (WORKLET_LOADED_BY_CTX) {
+      WORKLET_LOADED_BY_CTX.set(audioCtx, loadPromise);
+    }
+    return loadPromise;
+  }
+
+  function createSoundboardImpulseBuffer(audioCtx) {
+    const sampleRate = audioCtx.sampleRate;
+    const totalSamples = Math.max(64, Math.ceil(sampleRate * SOUNDBOARD_DURATION_SECONDS));
+    const impulseBuffer = audioCtx.createBuffer(2, totalSamples, sampleRate);
+    const twoPiOverSr = (2 * Math.PI) / sampleRate;
+
+    for (let channelIndex = 0; channelIndex < 2; channelIndex++) {
+      const channelData = impulseBuffer.getChannelData(channelIndex);
+      let lpState = 0;
+      // Direct bridge coupling impulse with slight stereo offset.
+      channelData[channelIndex === 0 ? 0 : 3] = 0.55;
+      for (let sampleIndex = 0; sampleIndex < totalSamples; sampleIndex++) {
+        const elapsed = sampleIndex / sampleRate;
+        const woodEnv = Math.exp(-18.5 * elapsed);
+        const unitNoise = deterministicUnit(sampleIndex * 1.37 + channelIndex * 911 + 17) * 2 - 1;
+        lpState += 0.22 * (unitNoise - lpState);
+        let bodySum = lpState * woodEnv * 0.18;
+        for (let modeIndex = 0; modeIndex < SOUNDBOARD_MODES_HZ.length; modeIndex++) {
+          const modeHz = SOUNDBOARD_MODES_HZ[modeIndex] * (channelIndex === 0 ? 1.0 : 1.003);
+          const modeDecay = Math.exp(-(10 + modeIndex * 3.5) * elapsed);
+          bodySum += Math.sin(twoPiOverSr * modeHz * sampleIndex) * modeDecay * (0.045 / (1 + modeIndex * 0.22));
+        }
+        channelData[sampleIndex] += bodySum;
+      }
+    }
+    return impulseBuffer;
+  }
+
+  function createGuitarBodyImpulseBuffer(audioCtx) {
+    const sampleRate = audioCtx.sampleRate;
+    const totalSamples = Math.max(64, Math.ceil(sampleRate * GUITAR_BODY_DURATION_SECONDS));
+    const impulseBuffer = audioCtx.createBuffer(2, totalSamples, sampleRate);
+    const twoPiOverSr = (2 * Math.PI) / sampleRate;
+
+    for (let channelIndex = 0; channelIndex < 2; channelIndex++) {
+      const channelData = impulseBuffer.getChannelData(channelIndex);
+      let lpState = 0;
+      channelData[channelIndex === 0 ? 0 : 2] = 0.58;
+      for (let sampleIndex = 0; sampleIndex < totalSamples; sampleIndex++) {
+        const elapsed = sampleIndex / sampleRate;
+        const woodEnv = Math.exp(-24.0 * elapsed);
+        const unitNoise = deterministicUnit(sampleIndex * 1.73 + channelIndex * 613 + 29) * 2 - 1;
+        lpState += 0.28 * (unitNoise - lpState);
+        let bodySum = lpState * woodEnv * 0.14;
+        for (let modeIndex = 0; modeIndex < GUITAR_BODY_MODES_HZ.length; modeIndex++) {
+          const modeHz = GUITAR_BODY_MODES_HZ[modeIndex] * (channelIndex === 0 ? 1.0 : 1.004);
+          const modeDecay = Math.exp(-(14 + modeIndex * 4.5) * elapsed);
+          const modeWeight = modeIndex <= 1 ? 0.062 : (0.042 / (1 + modeIndex * 0.24));
+          bodySum += Math.sin(twoPiOverSr * modeHz * sampleIndex) * modeDecay * modeWeight;
+        }
+        channelData[sampleIndex] += bodySum;
+      }
+    }
+    return impulseBuffer;
+  }
 
   const SECTION_LABELS = {
     hookIntro: 'Intro Hook',
@@ -528,6 +625,55 @@
       const sourceSpec = rawPatch.source || {};
       const needsSumBus = Boolean(rawPatch.layer || sourceSpec.bodyWave);
       const needsMainMix = Boolean(sourceSpec.mainMix !== undefined && sourceSpec.mainMix !== 1.0);
+      const workletProcessorName = WORKLET_PROCESSOR_BY_TYPE[sourceSpec.type] || null;
+      let workletNode = null;
+      if (workletProcessorName) {
+        if (typeof rootScope.AudioWorkletNode !== 'function') {
+          throw new Error('AudioWorkletNode is unavailable in this browser.');
+        }
+        workletNode = new rootScope.AudioWorkletNode(audioCtx, workletProcessorName, {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+        const workletTarget = sharedBus || postChainBus;
+        if (sourceSpec.type === 'bankPiano') {
+          if (!engine.soundboardImpulse) {
+            engine.soundboardImpulse = createSoundboardImpulseBuffer(audioCtx);
+          }
+          const soundboardConvolver = audioCtx.createConvolver();
+          soundboardConvolver.buffer = engine.soundboardImpulse;
+          const soundboardWet = audioCtx.createGain();
+          soundboardWet.gain.value = sourceSpec.soundboardMix !== undefined ? sourceSpec.soundboardMix : 0.65;
+          const soundboardDry = audioCtx.createGain();
+          soundboardDry.gain.value = 1.0 - soundboardWet.gain.value * 0.45;
+          workletNode.connect(soundboardDry);
+          soundboardDry.connect(workletTarget);
+          workletNode.connect(soundboardConvolver);
+          soundboardConvolver.connect(soundboardWet);
+          soundboardWet.connect(workletTarget);
+          sharedNodesToDispose.push(workletNode, soundboardDry, soundboardConvolver, soundboardWet);
+        } else if (sourceSpec.type === 'acousticGuitar') {
+          if (!engine.guitarBodyImpulse) {
+            engine.guitarBodyImpulse = createGuitarBodyImpulseBuffer(audioCtx);
+          }
+          const bodyConvolver = audioCtx.createConvolver();
+          bodyConvolver.buffer = engine.guitarBodyImpulse;
+          const bodyWet = audioCtx.createGain();
+          bodyWet.gain.value = sourceSpec.bodyMix !== undefined ? sourceSpec.bodyMix : 0.72;
+          const bodyDry = audioCtx.createGain();
+          bodyDry.gain.value = 1.0 - bodyWet.gain.value * 0.45;
+          workletNode.connect(bodyDry);
+          bodyDry.connect(workletTarget);
+          workletNode.connect(bodyConvolver);
+          bodyConvolver.connect(bodyWet);
+          bodyWet.connect(workletTarget);
+          sharedNodesToDispose.push(workletNode, bodyDry, bodyConvolver, bodyWet);
+        } else {
+          workletNode.connect(workletTarget);
+          sharedNodesToDispose.push(workletNode);
+        }
+      }
 
       compiled[instName] = Object.assign({}, rawPatch, {
         compiledChain: compiledChain,
@@ -539,6 +685,7 @@
         postChainBus: postChainBus,
         needsSumBus: needsSumBus,
         needsMainMix: needsMainMix,
+        workletNode: workletNode,
       });
     }
 
@@ -546,6 +693,22 @@
       const sourceSpec = patch.source;
       const envSpec = patch.env || {};
       const safeDur = Math.max(0.04, durationSeconds);
+      if (patch.workletNode) {
+        const startSample = Math.max(0, Math.round(startTime * audioCtx.sampleRate));
+        if (sourceSpec.type === 'bankPiano' || sourceSpec.type === 'acousticGuitar' || sourceSpec.type === 'waveguideBass') {
+          const releaseSample = Math.max(startSample + 64, Math.round((startTime + safeDur) * audioCtx.sampleRate));
+          patch.workletNode.port.postMessage({
+            type: 'noteOn',
+            midiNote: midiNote !== null && midiNote !== undefined ? midiNote : 60,
+            velocity: gainLevel,
+            startSample: startSample,
+            releaseSample: releaseSample,
+            pluckPos: sourceSpec.pluckPos,
+            style: sourceSpec.style,
+          });
+        }
+        return;
+      }
       const releaseTail = envSpec.release !== undefined ? envSpec.release : 0.04;
       const releaseEnd = startTime + safeDur + releaseTail;
       const nodesToDisconnect = [];
@@ -921,6 +1084,12 @@
     }
 
     function dispose() {
+      for (let nameIndex = 0; nameIndex < instrumentNames.length; nameIndex++) {
+        const instPatch = compiled[instrumentNames[nameIndex]];
+        if (instPatch && instPatch.workletNode && instPatch.workletNode.port) {
+          instPatch.workletNode.port.postMessage({ type: 'reset' });
+        }
+      }
       for (let nodeIndex = 0; nodeIndex < sharedNodesToDispose.length; nodeIndex++) {
         sharedNodesToDispose[nodeIndex].disconnect();
       }
@@ -1163,24 +1332,113 @@
     SONG_DESCRIPTORS.length = 0;
   }
 
+  const INSTRUMENT_PRESETS = Object.create(null);
+
+  function clonePatchObject(patchObj) {
+    return JSON.parse(JSON.stringify(patchObj));
+  }
+
+  function registerPreset(presetName, patchDef) {
+    if (typeof presetName !== 'string' || presetName.length === 0) {
+      throw new Error('Preset name must be a non-empty string.');
+    }
+    if (!patchDef || typeof patchDef !== 'object' || Array.isArray(patchDef)) {
+      throw new Error('Preset definition must be an object: ' + presetName);
+    }
+    INSTRUMENT_PRESETS[presetName] = clonePatchObject(patchDef);
+  }
+
+  function getPreset(presetName, overrides) {
+    const basePatch = INSTRUMENT_PRESETS[presetName];
+    if (!basePatch) {
+      throw new Error('Unknown instrument preset: ' + String(presetName));
+    }
+    const resolved = clonePatchObject(basePatch);
+    if (overrides && typeof overrides === 'object') {
+      const overrideKeys = Object.keys(overrides);
+      for (let keyIdx = 0; keyIdx < overrideKeys.length; keyIdx++) {
+        const keyName = overrideKeys[keyIdx];
+        if (keyName === 'preset') {
+          continue;
+        }
+        if (keyName === 'source' && resolved.source && overrides.source && typeof overrides.source === 'object') {
+          resolved.source = Object.assign({}, resolved.source, clonePatchObject(overrides.source));
+        } else {
+          resolved[keyName] = clonePatchObject(overrides[keyName]);
+        }
+      }
+    }
+    return resolved;
+  }
+
+  function resolveSongPresets(songDef) {
+    if (!songDef || !songDef.instruments) {
+      return songDef;
+    }
+    const instNames = Object.keys(songDef.instruments);
+    let hasPreset = false;
+    for (let nameIdx = 0; nameIdx < instNames.length; nameIdx++) {
+      const instSpec = songDef.instruments[instNames[nameIdx]];
+      if (instSpec && typeof instSpec.preset === 'string') {
+        hasPreset = true;
+        break;
+      }
+    }
+    if (!hasPreset) {
+      return songDef;
+    }
+    const resolvedInstruments = {};
+    for (let nameIdx = 0; nameIdx < instNames.length; nameIdx++) {
+      const instName = instNames[nameIdx];
+      const instSpec = songDef.instruments[instName];
+      if (instSpec && typeof instSpec.preset === 'string') {
+        resolvedInstruments[instName] = getPreset(instSpec.preset, instSpec);
+      } else {
+        resolvedInstruments[instName] = instSpec;
+      }
+    }
+    return Object.assign({}, songDef, { instruments: resolvedInstruments });
+  }
+
+  function collectInstrumentCitations(instruments) {
+    const citations = [];
+    const seenUrls = Object.create(null);
+    const instNames = Object.keys(instruments || {});
+    for (let nameIdx = 0; nameIdx < instNames.length; nameIdx++) {
+      const instSpec = instruments[instNames[nameIdx]];
+      if (instSpec && typeof instSpec.sourcePaperUrl === 'string' && instSpec.sourcePaperUrl.length > 0 && !seenUrls[instSpec.sourcePaperUrl]) {
+        seenUrls[instSpec.sourcePaperUrl] = true;
+        citations.push({
+          url: instSpec.sourcePaperUrl,
+          label: instSpec.sourcePaperLabel || instSpec.sourcePaperUrl,
+          description: instSpec.description || '',
+        });
+      }
+    }
+    return citations;
+  }
+
   function registerSong(songDef) {
-    const compiled = compileSong(songDef);
+    const resolvedSong = resolveSongPresets(songDef);
+    const compiled = compileSong(resolvedSong);
     const songIndex = REGISTERED_SONGS.length;
     const totalSteps = compiled.totalBars * STEPS_PER_BAR;
-    const sixteenthSeconds = 60 / songDef.score.bpm / 4;
+    const sixteenthSeconds = 60 / resolvedSong.score.bpm / 4;
+    const citations = collectInstrumentCitations(resolvedSong.instruments);
     REGISTERED_SONGS.push(compiled);
     SONG_DESCRIPTORS.push({
       index: songIndex,
-      id: songDef.id,
-      title: songDef.title,
-      description: songDef.description || songDef.synthesisSummary || songDef.style || '',
-      bpm: songDef.score.bpm,
-      keyLabel: songDef.keyLabel,
+      id: resolvedSong.id,
+      title: resolvedSong.title,
+      description: resolvedSong.description || resolvedSong.synthesisSummary || resolvedSong.style || '',
+      instrumentCitations: citations,
+      bpm: resolvedSong.score.bpm,
+      keyLabel: resolvedSong.keyLabel,
       totalBars: compiled.totalBars,
       totalSteps: totalSteps,
-      instruments: Object.keys(songDef.instruments),
+      instruments: Object.keys(resolvedSong.instruments),
       loopDurationSeconds: totalSteps * sixteenthSeconds,
-      metrics: songDef.metrics || null,
+      metrics: resolvedSong.metrics || null,
     });
   }
 
@@ -1257,8 +1515,14 @@
     const onError = config.onError;
     const onSongEnd = config.onSongEnd;
 
+    const DIAG_ANALYSER_FFT_SIZE = 1024;
+    const DIAG_PEAK_FLOOR_LINEAR = 1e-6;
+
     const state = {
       engine: null,
+      diagAnalyser: null,
+      diagFloatBuffer: null,
+      diagByteBuffer: null,
       sessionId: 0,
       playing: false,
       paused: false,
@@ -1373,6 +1637,17 @@
     function ensureEngineReady() {
       if (!state.engine) {
         state.engine = createAudioEngine(externalAudioCtx, externalDestination, state.volume);
+        if (typeof state.engine.audioCtx.createAnalyser === 'function') {
+          const analyser = state.engine.audioCtx.createAnalyser();
+          analyser.fftSize = DIAG_ANALYSER_FFT_SIZE;
+          state.engine.masterGain.connect(analyser);
+          state.diagAnalyser = analyser;
+          if (typeof analyser.getFloatTimeDomainData === 'function') {
+            state.diagFloatBuffer = new Float32Array(analyser.fftSize);
+          } else {
+            state.diagByteBuffer = new Uint8Array(analyser.fftSize);
+          }
+        }
       }
       return state.engine;
     }
@@ -1473,8 +1748,11 @@
       const resumePromise = engine.audioCtx.state === 'suspended' && typeof engine.audioCtx.resume === 'function'
         ? engine.audioCtx.resume()
         : Promise.resolve();
+      const workletPromise = songUsesWorklet(songDef)
+        ? ensureWorkletLoaded(engine.audioCtx)
+        : Promise.resolve();
 
-      resumePromise.then(function () {
+      Promise.all([resumePromise, workletPromise]).then(function () {
         if (currentSession !== state.sessionId) {
           return;
         }
@@ -1704,8 +1982,64 @@
       notifyStateChange();
     }
 
+    function getDiagnostics() {
+      const hasEngine = Boolean(state.engine && state.engine.audioCtx);
+      const audioCtx = hasEngine ? state.engine.audioCtx : null;
+      const contextState = audioCtx && typeof audioCtx.state === 'string'
+        ? audioCtx.state
+        : 'uninitialized';
+      const audioSessionType = (typeof navigator !== 'undefined'
+        && navigator.audioSession
+        && typeof navigator.audioSession.type === 'string')
+        ? navigator.audioSession.type
+        : 'unsupported';
+      const sampleRate = audioCtx && typeof audioCtx.sampleRate === 'number'
+        ? audioCtx.sampleRate
+        : 0;
+      const currentTime = audioCtx && typeof audioCtx.currentTime === 'number'
+        ? audioCtx.currentTime
+        : 0;
+      let peakLinear = 0;
+      if (state.diagAnalyser && contextState === 'running') {
+        if (state.diagFloatBuffer) {
+          state.diagAnalyser.getFloatTimeDomainData(state.diagFloatBuffer);
+          for (let sampleIdx = 0; sampleIdx < state.diagFloatBuffer.length; sampleIdx++) {
+            const absSample = Math.abs(state.diagFloatBuffer[sampleIdx]);
+            if (absSample > peakLinear) {
+              peakLinear = absSample;
+            }
+          }
+        } else if (state.diagByteBuffer) {
+          state.diagAnalyser.getByteTimeDomainData(state.diagByteBuffer);
+          for (let sampleIdx = 0; sampleIdx < state.diagByteBuffer.length; sampleIdx++) {
+            const absSample = Math.abs((state.diagByteBuffer[sampleIdx] - 128) / 128);
+            if (absSample > peakLinear) {
+              peakLinear = absSample;
+            }
+          }
+        }
+      }
+      const peakDbfs = peakLinear > DIAG_PEAK_FLOOR_LINEAR
+        ? (20 * Math.log10(peakLinear))
+        : null;
+      return {
+        contextState: contextState,
+        audioSessionType: audioSessionType,
+        sampleRate: sampleRate,
+        currentTime: currentTime,
+        peakLinear: peakLinear,
+        peakDbfs: peakDbfs,
+      };
+    }
+
     function dispose() {
       stop();
+      if (state.diagAnalyser) {
+        state.diagAnalyser.disconnect();
+        state.diagAnalyser = null;
+        state.diagFloatBuffer = null;
+        state.diagByteBuffer = null;
+      }
       if (state.engine) {
         const ownsCtx = state.engine.ownsAudioContext;
         const audioCtx = state.engine.audioCtx;
@@ -1732,6 +2066,7 @@
       setInstrumentMuted: setInstrumentMuted,
       setMutedInstruments: setMutedInstruments,
       getState: getPublicState,
+      getDiagnostics: getDiagnostics,
       dispose: dispose,
     };
   }
@@ -1773,102 +2108,108 @@
       destinationNode = kWeightShelf;
     }
 
-    const engine = createAudioEngine(offlineCtx, destinationNode, 1.0);
-    const buses = buildSongBuses(engine, songDef);
-    const cleanupQueue = [];
-    const runtime = createSongRuntime(engine, buses, songDef.instruments, cleanupQueue);
+    const workletReady = songUsesWorklet(songDef)
+      ? ensureWorkletLoaded(offlineCtx)
+      : Promise.resolve();
 
-    buses.songBus.gain.setValueAtTime(1.0, 0);
+    return workletReady.then(function () {
+      const engine = createAudioEngine(offlineCtx, destinationNode, 1.0);
+      const buses = buildSongBuses(engine, songDef);
+      const cleanupQueue = [];
+      const runtime = createSongRuntime(engine, buses, songDef.instruments, cleanupQueue);
 
-    function pruneFinished(cutoffTime) {
-      let writeIndex = 0;
-      for (let itemIndex = 0; itemIndex < cleanupQueue.length; itemIndex++) {
-        const entry = cleanupQueue[itemIndex];
-        if (entry.stopTime <= cutoffTime) {
-          for (let nodeIndex = 0; nodeIndex < entry.nodes.length; nodeIndex++) {
-            entry.nodes[nodeIndex].disconnect();
+      buses.songBus.gain.setValueAtTime(1.0, 0);
+
+      function pruneFinished(cutoffTime) {
+        let writeIndex = 0;
+        for (let itemIndex = 0; itemIndex < cleanupQueue.length; itemIndex++) {
+          const entry = cleanupQueue[itemIndex];
+          if (entry.stopTime <= cutoffTime) {
+            for (let nodeIndex = 0; nodeIndex < entry.nodes.length; nodeIndex++) {
+              entry.nodes[nodeIndex].disconnect();
+            }
+          } else {
+            cleanupQueue[writeIndex] = entry;
+            writeIndex += 1;
           }
-        } else {
-          cleanupQueue[writeIndex] = entry;
-          writeIndex += 1;
         }
+        cleanupQueue.length = writeIndex;
       }
-      cleanupQueue.length = writeIndex;
-    }
 
-    function scheduleBarRange(startBar, endBar) {
-      const startStep = startBar * STEPS_PER_BAR;
-      const endStep = Math.min(totalSongSteps, endBar * STEPS_PER_BAR);
-      for (let stepIndex = startStep; stepIndex < endStep; stepIndex++) {
-        const songBar = Math.floor(stepIndex / STEPS_PER_BAR);
-        const barStep = stepIndex % STEPS_PER_BAR;
-        const secCtx = resolveSection(compiled, songBar);
-        const stepInSection = secCtx.barInSection * STEPS_PER_BAR + barStep;
-        const scheduledTime = stepIndex * stepSeconds + computeStepOffset(score, stepIndex, stepSeconds);
-        const velocityScale = 0.88 + 0.12 * deterministicUnit(stepIndex + 311);
-        const tracks = secCtx.section.tracks;
+      function scheduleBarRange(startBar, endBar) {
+        const startStep = startBar * STEPS_PER_BAR;
+        const endStep = Math.min(totalSongSteps, endBar * STEPS_PER_BAR);
+        for (let stepIndex = startStep; stepIndex < endStep; stepIndex++) {
+          const songBar = Math.floor(stepIndex / STEPS_PER_BAR);
+          const barStep = stepIndex % STEPS_PER_BAR;
+          const secCtx = resolveSection(compiled, songBar);
+          const stepInSection = secCtx.barInSection * STEPS_PER_BAR + barStep;
+          const scheduledTime = stepIndex * stepSeconds + computeStepOffset(score, stepIndex, stepSeconds);
+          const velocityScale = 0.88 + 0.12 * deterministicUnit(stepIndex + 311);
+          const tracks = secCtx.section.tracks;
 
-        for (let trackIndex = 0; trackIndex < tracks.length; trackIndex++) {
-          const trackSpec = tracks[trackIndex];
-          const isObj = typeof trackSpec === 'object' && trackSpec !== null;
-          if (isObj) {
-            if (trackSpec.fromBar !== undefined && secCtx.barInSection < trackSpec.fromBar) {
-              continue;
-            }
-            if (trackSpec.toBar !== undefined && secCtx.barInSection >= trackSpec.toBar) {
-              continue;
-            }
-          }
-          const patName = isObj ? trackSpec.pattern : trackSpec;
-          const patData = compiled.indexedPatterns[patName];
-          if (!patData) {
-            throw new Error('Unknown pattern in section ' + secCtx.sectionName + ': ' + String(patName));
-          }
-          const patStep = stepInSection % patData.totalSteps;
-          const stepEvents = patData.byStep[patStep];
-          if (stepEvents) {
-            for (let evtIndex = 0; evtIndex < stepEvents.length; evtIndex++) {
-              const stepEvent = stepEvents[evtIndex];
-              if (mutedSet && mutedSet.has(stepEvent.inst)) {
+          for (let trackIndex = 0; trackIndex < tracks.length; trackIndex++) {
+            const trackSpec = tracks[trackIndex];
+            const isObj = typeof trackSpec === 'object' && trackSpec !== null;
+            if (isObj) {
+              if (trackSpec.fromBar !== undefined && secCtx.barInSection < trackSpec.fromBar) {
                 continue;
               }
-              runtime.trigger(stepEvent, scheduledTime, stepSeconds, velocityScale, 0);
+              if (trackSpec.toBar !== undefined && secCtx.barInSection >= trackSpec.toBar) {
+                continue;
+              }
+            }
+            const patName = isObj ? trackSpec.pattern : trackSpec;
+            const patData = compiled.indexedPatterns[patName];
+            if (!patData) {
+              throw new Error('Unknown pattern in section ' + secCtx.sectionName + ': ' + String(patName));
+            }
+            const patStep = stepInSection % patData.totalSteps;
+            const stepEvents = patData.byStep[patStep];
+            if (stepEvents) {
+              for (let evtIndex = 0; evtIndex < stepEvents.length; evtIndex++) {
+                const stepEvent = stepEvents[evtIndex];
+                if (mutedSet && mutedSet.has(stepEvent.inst)) {
+                  continue;
+                }
+                runtime.trigger(stepEvent, scheduledTime, stepSeconds, velocityScale, 0);
+              }
             }
           }
         }
       }
-    }
 
-    if (typeof offlineCtx.suspend === 'function' && typeof offlineCtx.resume === 'function') {
-      function scheduleNextChunk(nextChunkBar) {
-        if (nextChunkBar >= compiled.totalBars) {
-          return;
+      if (typeof offlineCtx.suspend === 'function' && typeof offlineCtx.resume === 'function') {
+        function scheduleNextChunk(nextChunkBar) {
+          if (nextChunkBar >= compiled.totalBars) {
+            return;
+          }
+          const suspendTime = nextChunkBar * STEPS_PER_BAR * stepSeconds;
+          offlineCtx.suspend(suspendTime).then(function () {
+            pruneFinished(suspendTime);
+            scheduleBarRange(nextChunkBar, nextChunkBar + OFFLINE_CHUNK_BARS);
+            scheduleNextChunk(nextChunkBar + OFFLINE_CHUNK_BARS);
+            return offlineCtx.resume();
+          });
         }
-        const suspendTime = nextChunkBar * STEPS_PER_BAR * stepSeconds;
-        offlineCtx.suspend(suspendTime).then(function () {
-          pruneFinished(suspendTime);
-          scheduleBarRange(nextChunkBar, nextChunkBar + OFFLINE_CHUNK_BARS);
-          scheduleNextChunk(nextChunkBar + OFFLINE_CHUNK_BARS);
-          return offlineCtx.resume();
-        });
+        scheduleBarRange(0, OFFLINE_CHUNK_BARS);
+        scheduleNextChunk(OFFLINE_CHUNK_BARS);
+      } else {
+        scheduleBarRange(0, compiled.totalBars);
       }
-      scheduleBarRange(0, OFFLINE_CHUNK_BARS);
-      scheduleNextChunk(OFFLINE_CHUNK_BARS);
-    } else {
-      scheduleBarRange(0, compiled.totalBars);
-    }
 
-    return offlineCtx.startRendering().then(function (renderedBuffer) {
-      pruneFinished(Infinity);
-      runtime.dispose();
-      engine.dispose();
-      if (kWeightShelf) {
-        kWeightShelf.disconnect();
-      }
-      if (kWeightHighpass) {
-        kWeightHighpass.disconnect();
-      }
-      return renderedBuffer;
+      return offlineCtx.startRendering().then(function (renderedBuffer) {
+        pruneFinished(Infinity);
+        runtime.dispose();
+        engine.dispose();
+        if (kWeightShelf) {
+          kWeightShelf.disconnect();
+        }
+        if (kWeightHighpass) {
+          kWeightHighpass.disconnect();
+        }
+        return renderedBuffer;
+      });
     });
   }
 
@@ -2245,6 +2586,8 @@
       applyFilterChain.toString(),
       getKarplusBuffer.toString(),
       getModalBuffer.toString(),
+      createSoundboardImpulseBuffer.toString(),
+      createGuitarBodyImpulseBuffer.toString(),
       computeStepOffset.toString(),
       renderSongOffline.toString(),
       computeNormalizedSpectrum.toString(),
@@ -2905,7 +3248,10 @@
 
   rootScope.AudioEngine = {
     SONGS: SONG_DESCRIPTORS,
+    PRESETS: INSTRUMENT_PRESETS,
     clearSongs: clearSongs,
+    registerPreset: registerPreset,
+    getPreset: getPreset,
     registerSong: registerSong,
     getSongById: getSongById,
     pickRandomSong: pickRandomSong,

@@ -20,7 +20,7 @@ python -m http.server 8000
 ```
 
 Open `http://127.0.0.1:8000/` in a browser and click `Play All` or any row's `Loop` button.
-By default the page loads `songs/catalog.js` next to `index.html` (the five built-in instrument demos: `Lead Guitar`, `Rhythm Guitar`, `Bass`, `Drum Kit`, and `Concert Piano`) and displays `BPM`, `Length`, `KB`, `LUFS-I`, `LUFS-M`, and `1/3-Oct` columns.
+By default the page loads `songs/catalog.js` next to `index.html` (the four built-in instrument smoke tests: `Bank Concert Piano Smoke Test`, `Acoustic Guitar Smoke Test`, `Electric Bass Smoke Test`, and `Rock Drum Kit Smoke Test`) and displays `BPM`, `Length`, `KB`, `LUFS-I`, `LUFS-M`, and `1/3-Oct` columns.
 Three song sources are supported from the topbar and URL parameters:
 
 - Same path as `index.html`: default `songs/catalog.js` (or `?catalog=<path>`).

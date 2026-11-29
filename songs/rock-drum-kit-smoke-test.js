@@ -2,11 +2,11 @@
   'use strict';
 
   rootScope.AudioEngine.registerSong({
-    id: 'drum-kit',
-    title: 'Drum Kit',
+    id: 'rock-drum-kit-smoke-test',
+    title: 'Rock Drum Kit Smoke Test',
     keyLabel: 'Unpitched',
-    description: 'Twelve-voice rock drum kit with cowbell swept left to right, one section per drum piece',
-    metrics: { engineHash: '22863c06', songHash: 'a59bdee0', integratedLufs: -17.8, maxMomentaryLufs: -11.4, spectrum: [53, 65, 70, 80, 86, 92, 97, 100, 97, 86, 82, 79, 60, 52, 60, 45, 64, 54, 34, 33, 47, 49, 34, 32, 32, 32, 30, 25, 20, 9, 0] },
+    description: 'Thirteen-voice rock drum kit with cowbell and ride edge swept left to right, one section per drum piece',
+    metrics: { engineHash: '37438414', songHash: '7d94caf6', integratedLufs: -17.2, maxMomentaryLufs: -9.6, spectrum: [57, 59, 60, 74, 91, 96, 97, 100, 98, 86, 80, 77, 59, 52, 59, 44, 62, 52, 31, 32, 46, 48, 37, 36, 33, 32, 30, 26, 20, 10, 0] },
     reverbSend: 0.22,
     delaySend: 0.0,
     instruments: {
@@ -75,13 +75,14 @@
         pan: -0.1,
       },
       kick: {
-        source: { type: 'osc', wave: 'sine', startHz: 145, endHz: 46, pitchDecay: 0.065 },
+        source: { type: 'osc', wave: 'sine', startHz: 148, endHz: 56, pitchDecay: 0.072, bodyWave: 'triangle', bodyMix: 0.18, bodyRatio: 1.5 },
         layer: { type: 'noise', filter: { filterType: 'bandpass', freq: 2400, qFactor: 1.3 }, gain: 0.28, endGain: 0.01, decay: 0.018 },
         chain: [
-          { type: 'shaper', curve: 'softClip', drive: 1.3 },
+          { type: 'shaper', curve: 'softClip', drive: 1.35 },
+          { type: 'filter', filterType: 'lowshelf', freq: 75, gainDb: 4.0 },
           { type: 'filter', filterType: 'lowpass', freq: 2600 },
         ],
-        env: { attack: 0.002, holdRatio: 0.18, sustainRatio: 0.5, release: 0.13 },
+        env: { attack: 0.002, holdRatio: 0.22, sustainRatio: 0.56, release: 0.20 },
         bus: 'dry',
         pan: 0.0,
       },
@@ -134,6 +135,18 @@
         bus: 'wet',
         pan: 0.6,
       },
+      rideEdge: {
+        source: { type: 'metal', ratios: [240.0, 357.1, 462.5, 588.2, 741.0, 912.6], multiplier: 1.12, clusterGain: 0.19 },
+        layer: { type: 'noise', filter: { filterType: 'bandpass', freq: 4600, qFactor: 0.75 }, gain: 0.72, endGain: 0.015, decay: 0.65 },
+        chain: [
+          { type: 'filter', filterType: 'highpass', freq: 2400, qFactor: 0.7 },
+          { type: 'filter', filterType: 'peaking', freq: 3800, qFactor: 1.1, gainDb: 3.0 },
+          { type: 'filter', filterType: 'highshelf', freq: 7500, gainDb: 1.5 },
+        ],
+        env: { attack: 0.002, holdRatio: 0.14, sustainRatio: 0.56, release: 0.78 },
+        bus: 'wet',
+        pan: 0.6,
+      },
     },
     score: {
       bpm: 120,
@@ -150,6 +163,7 @@
         floorTomDemo: { inst: 'floorTom', vel: 0.38, durSec: 0.26, grid: 'X... x... X... ....' },
         rideDemo: { inst: 'ride', vel: 0.22, durSec: 0.28, accentDurSec: 0.36, grid: 'X... x... X... ....' },
         rideBellDemo: { inst: 'rideBell', vel: 0.28, durSec: 0.34, accentDurSec: 0.44, grid: 'X... x... X... ....' },
+        rideEdgeDemo: { inst: 'rideEdge', vel: 0.24, durSec: 0.68, accentDurSec: 0.82, grid: 'X... .... x... ....' },
       },
       sections: [
         { name: 'Hi-Hat Closed', bars: 1, tracks: ['hihatClosedDemo'] },
@@ -164,6 +178,7 @@
         { name: 'Floor Tom', bars: 1, tracks: ['floorTomDemo'] },
         { name: 'Ride', bars: 1, tracks: ['rideDemo'] },
         { name: 'Ride Bell', bars: 1, tracks: ['rideBellDemo'] },
+        { name: 'Ride Edge', bars: 1, tracks: ['rideEdgeDemo'] },
       ],
     },
   });

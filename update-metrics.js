@@ -98,6 +98,15 @@ function loadSongsAndHashes(songsDir, songFiles) {
 
   const engineSource = fs.readFileSync(path.join(MUSIC_LAB_DIR, 'audio-engine.js'), 'utf8');
   vm.runInContext(engineSource, context, { filename: 'audio-engine.js' });
+  const instrumentsDir = path.join(MUSIC_LAB_DIR, 'instruments');
+  if (fs.existsSync(instrumentsDir)) {
+    const instFiles = fs.readdirSync(instrumentsDir).filter(function (name) { return name.endsWith('.js'); }).sort();
+    for (let instIdx = 0; instIdx < instFiles.length; instIdx++) {
+      const instFile = instFiles[instIdx];
+      const instSource = fs.readFileSync(path.join(instrumentsDir, instFile), 'utf8');
+      vm.runInContext(instSource, context, { filename: 'instruments/' + instFile });
+    }
+  }
 
   const fileBySongId = Object.create(null);
   for (let fileIndex = 0; fileIndex < songFiles.length; fileIndex++) {
@@ -135,11 +144,15 @@ function loadSongsAndHashes(songsDir, songFiles) {
   });
 }
 
-function buildMeasureHtml(fileName, songId) {
+function buildMeasureHtml(fileName, songId, instrumentFiles) {
+  const instScripts = (instrumentFiles || []).map(function (instFile) {
+    return '<script src="/instruments/' + instFile + '"></script>';
+  });
   return [
     '<!DOCTYPE html>',
     '<html lang="en"><head><meta charset="utf-8"></head><body>',
     '<script src="/audio-engine.js"></script>',
+  ].concat(instScripts, [
     '<script src="/songs/' + fileName + '"></script>',
     '<script>',
     '(async function () {',
@@ -162,11 +175,17 @@ function buildMeasureHtml(fileName, songId) {
     '  fetch("/error/' + encodeURIComponent(songId) + '", { method: "POST", body: String(err && err.stack ? err.stack : err) });',
     '});',
     '</script></body></html>',
-  ].join('\n');
+  ]).join('\n');
 }
 
 async function measureSongsInBrowser(browserPath, songsDir, targetEntries, concurrency, onSongMeasured) {
   const engineJs = fs.readFileSync(path.join(MUSIC_LAB_DIR, 'audio-engine.js'), 'utf8');
+  const instrumentsDir = path.join(MUSIC_LAB_DIR, 'instruments');
+  const instrumentFiles = fs.existsSync(instrumentsDir)
+    ? fs.readdirSync(instrumentsDir).filter(function (name) { return name.endsWith('.js'); }).sort()
+    : [];
+  const workletPath = path.join(MUSIC_LAB_DIR, 'dsp-worklet.js');
+  const workletJs = fs.existsSync(workletPath) ? fs.readFileSync(workletPath, 'utf8') : null;
   const entryBySongId = new Map();
   const pendingBySongId = new Map();
   for (let entryIndex = 0; entryIndex < targetEntries.length; entryIndex++) {
@@ -179,13 +198,27 @@ async function measureSongsInBrowser(browserPath, songsDir, targetEntries, concu
       const entry = entryBySongId.get(songId);
       if (entry) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(buildMeasureHtml(entry.fileName, entry.id));
+        res.end(buildMeasureHtml(entry.fileName, entry.id, instrumentFiles));
         return;
       }
     }
     if (req.method === 'GET' && req.url === '/audio-engine.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
       res.end(engineJs);
+      return;
+    }
+    if (req.method === 'GET' && req.url.startsWith('/instruments/')) {
+      const instName = path.basename(req.url);
+      const instFilePath = path.join(instrumentsDir, instName);
+      if (fs.existsSync(instFilePath)) {
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+        res.end(fs.readFileSync(instFilePath, 'utf8'));
+        return;
+      }
+    }
+    if (req.method === 'GET' && req.url === '/dsp-worklet.js' && workletJs !== null) {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+      res.end(workletJs);
       return;
     }
     if (req.method === 'GET' && req.url.startsWith('/songs/')) {
