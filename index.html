@@ -57,16 +57,25 @@
 
     .topbar-top {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 8px 12px;
     }
 
     .topbar-transport {
       display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 8px;
+      flex: 0 0 auto;
+    }
+
+    .topbar-source {
+      display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       margin-right: auto;
     }
 
@@ -580,8 +589,18 @@
       }
 
       .topbar {
-        padding: 10px;
-        gap: 8px;
+        position: sticky;
+        top: 0;
+        z-index: 100;
+        width: auto;
+        margin: -10px -10px 10px -10px;
+        padding: 8px 10px;
+        gap: 6px;
+        border-top: none;
+        border-left: none;
+        border-right: none;
+        border-radius: 0;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
       }
 
       .topbar-top {
@@ -589,7 +608,8 @@
         grid-template-columns: minmax(0, 1fr) auto;
         grid-template-areas:
           "brand brand"
-          "np transport";
+          "np transport"
+          "source source";
         align-items: center;
         column-gap: 8px;
         row-gap: 6px;
@@ -608,6 +628,7 @@
         grid-area: np;
         flex: 0 0 auto;
         width: auto;
+        min-width: 0;
         align-items: flex-start;
         text-align: left;
       }
@@ -617,6 +638,32 @@
         flex-wrap: nowrap;
         gap: 4px;
         margin-right: 0;
+      }
+
+      .topbar-source {
+        grid-area: source;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin-right: 0;
+        min-width: 0;
+      }
+
+      .topbar-source .catalog-group {
+        flex: 1 1 90px;
+        min-width: 0;
+        display: flex;
+        gap: 6px;
+      }
+
+      .topbar-source .catalog-group input[type="text"] {
+        flex: 1 1 0;
+        width: 0;
+        min-width: 0;
+        min-height: 32px;
+        padding: 4px 8px;
+        font-size: 12px;
       }
 
       button {
@@ -633,15 +680,19 @@
         font-size: 13px;
       }
 
-      .topbar-transport button {
-        padding: 6px 8px;
+      .topbar-transport button,
+      .topbar-source button {
+        flex: 0 0 auto;
+        min-height: 32px;
+        padding: 5px 9px;
         font-size: 12px;
+        white-space: nowrap;
       }
 
       .topbar-bottom {
         flex-direction: column;
         align-items: stretch;
-        gap: 8px;
+        gap: 6px;
         padding-top: 6px;
       }
 
@@ -857,6 +908,8 @@
         <div class="topbar-transport">
           <button type="button" id="transportPrimaryBtn" class="primary">Play All</button>
           <button type="button" id="transportSecondaryBtn" class="is-hidden">Next</button>
+        </div>
+        <div class="topbar-source">
           <label class="catalog-group" for="sourceInput">
             <span>Source</span>
             <input type="text" id="sourceInput" placeholder="owner/repo/songs or URL" aria-label="GitHub repo, folder, or song URL">
