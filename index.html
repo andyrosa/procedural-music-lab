@@ -175,9 +175,15 @@
       cursor: pointer;
     }
 
-    button:hover {
+    button:hover:not(:disabled) {
       border-color: var(--accent);
       background: #232e40;
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      color: var(--muted);
+      cursor: not-allowed;
     }
 
     button.primary {
@@ -185,7 +191,7 @@
       border-color: var(--accent);
     }
 
-    button.primary:hover {
+    button.primary:hover:not(:disabled) {
       background: #2768ad;
     }
 
@@ -194,7 +200,7 @@
       border-color: var(--danger);
     }
 
-    button.stop-btn:hover {
+    button.stop-btn:hover:not(:disabled) {
       background: #732b35;
     }
 
@@ -914,7 +920,7 @@
             <span>Source</span>
             <input type="text" id="sourceInput" placeholder="owner/repo/songs or URL" aria-label="GitHub repo, folder, or song URL">
           </label>
-          <button type="button" id="sourceLoadBtn">Load</button>
+          <button type="button" id="sourceLoadBtn" disabled>Load</button>
           <button type="button" id="folderBrowseBtn" title="Load song files from a local folder on disk">Folder...</button>
           <button type="button" id="sourceResetBtn" class="is-hidden" title="Return to built-in songs">Built-in</button>
           <input type="file" id="folderInput" class="is-hidden" webkitdirectory multiple accept=".js">
@@ -1053,6 +1059,7 @@
       const songFileSizesBytes = [];
       const activeBlobUrls = [];
 
+      const topbar = document.querySelector('.topbar');
       const appTitle = document.getElementById('appTitle');
       const diagPanel = document.getElementById('diagPanel');
       const diagContext = document.getElementById('diagContext');
@@ -1095,6 +1102,7 @@
       const instMenuNone = document.getElementById('instMenuNone');
       const instMenuList = document.getElementById('instMenuList');
       const INST_SEEK_STEP_SECONDS = 5;
+      const ACTIVE_ROW_SCROLL_GAP_PX = 10;
       const rowElements = [];
       const playButtons = [];
       const instButtons = [];
@@ -1115,7 +1123,10 @@
       let lastSeekValue = -1;
       let lastBpmValue = -1;
       let lastPitchValue = null;
+      let lastActiveSongIndex = -1;
+      let pendingScrollToActiveRow = false;
       let isUserSeeking = false;
+      let loadedSourceInputValue = '';
 
       function setTextIfChanged(element, nextText) {
         if (element.textContent !== nextText) {
@@ -1143,11 +1154,45 @@
         }
       }
 
+      function scrollActiveRowIntoView(songIndex) {
+        const rowElement = rowElements[songIndex];
+        if (!rowElement) {
+          return;
+        }
+        const rowRect = rowElement.getBoundingClientRect();
+        let topInset = ACTIVE_ROW_SCROLL_GAP_PX;
+        if (topbar) {
+          const topbarPosition = window.getComputedStyle(topbar).position;
+          if (topbarPosition === 'sticky' || topbarPosition === 'fixed') {
+            topInset = Math.ceil(topbar.getBoundingClientRect().bottom) + ACTIVE_ROW_SCROLL_GAP_PX;
+          }
+        }
+        const viewportBottom = window.innerHeight - ACTIVE_ROW_SCROLL_GAP_PX;
+        const availableHeight = viewportBottom - topInset;
+        let deltaY = 0;
+        if (rowRect.top < topInset || rowRect.height > availableHeight) {
+          deltaY = rowRect.top - topInset;
+        } else if (rowRect.bottom > viewportBottom) {
+          deltaY = rowRect.bottom - viewportBottom;
+        }
+        if (Math.abs(deltaY) < 1) {
+          return;
+        }
+        const prefersReducedMotion = typeof window.matchMedia === 'function'
+          && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        window.scrollTo({
+          top: Math.max(0, Math.round(window.scrollY + deltaY)),
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        });
+      }
+
       function renderPlayerState(playerState) {
         const isActive = playerState.playing || playerState.paused;
 
         if (!isActive) {
           isUserSeeking = false;
+          lastActiveSongIndex = -1;
+          pendingScrollToActiveRow = false;
           updateRowHighlight(-1, false);
           setTextIfChanged(transportPrimaryBtn, 'Play All');
           transportPrimaryBtn.classList.add('primary');
@@ -1174,7 +1219,15 @@
         }
 
         const isPlayAll = Boolean(playerState.playAllMode);
+        const songChanged = playerState.songIndex !== lastActiveSongIndex;
+        lastActiveSongIndex = playerState.songIndex;
         updateRowHighlight(playerState.songIndex, !isPlayAll);
+        if (songChanged || pendingScrollToActiveRow) {
+          pendingScrollToActiveRow = false;
+          if (!activeInstTarget || activeInstTarget.songIndex !== playerState.songIndex) {
+            scrollActiveRowIntoView(playerState.songIndex);
+          }
+        }
         setTextIfChanged(transportPrimaryBtn, playerState.paused ? 'Resume' : 'Pause');
         transportPrimaryBtn.classList.toggle('primary', playerState.paused);
         transportPrimaryBtn.classList.toggle('stop-btn', !playerState.paused);
@@ -2020,6 +2073,7 @@
         clearError();
         const currentState = player.getState();
         if (!currentState.playing && !currentState.paused) {
+          pendingScrollToActiveRow = true;
           player.playAll();
         } else if (currentState.paused) {
           player.resume();
@@ -2034,6 +2088,7 @@
         if (!currentState.playing && !currentState.paused) {
           return;
         }
+        pendingScrollToActiveRow = true;
         if (currentState.playAllMode) {
           player.next();
         } else {
@@ -2294,6 +2349,8 @@
 
       function resetLoadedCatalog() {
         player.stop();
+        lastActiveSongIndex = -1;
+        pendingScrollToActiveRow = false;
         closeShareMenu();
         closeInstMenu();
         clearError();
@@ -2449,6 +2506,21 @@
         return { kind: 'catalog-url', path: trimmed };
       }
 
+      function canLoadSourceInput() {
+        const trimmedValue = sourceInput.value.trim();
+        if (!trimmedValue) {
+          return false;
+        }
+        if (activeSourceKind === 'builtin' && trimmedValue === DEFAULT_CATALOG_PATH) {
+          return false;
+        }
+        return trimmedValue !== loadedSourceInputValue;
+      }
+
+      function updateSourceLoadButtonState() {
+        sourceLoadBtn.disabled = !canLoadSourceInput();
+      }
+
       async function loadCatalogFromUrl(targetPath, updateHistory, runAutoPlay) {
         const cleanPath = (targetPath || '').trim() || DEFAULT_CATALOG_PATH;
         const isDefault = cleanPath === DEFAULT_CATALOG_PATH;
@@ -2457,6 +2529,8 @@
         activeCatalogParam = isDefault ? '' : cleanPath;
         activeGhParam = '';
         sourceInput.value = isDefault ? '' : cleanPath;
+        loadedSourceInputValue = sourceInput.value.trim();
+        updateSourceLoadButtonState();
         sourceResetBtn.classList.toggle('is-hidden', isDefault);
         if (updateHistory) {
           updateUrlQuery({ catalog: activeCatalogParam });
@@ -2477,6 +2551,8 @@
           }
           finishCatalogRender(runAutoPlay, -1);
         } catch (loadError) {
+          loadedSourceInputValue = '';
+          updateSourceLoadButtonState();
           showError(loadError && loadError.message ? loadError.message : String(loadError));
         }
       }
@@ -2487,6 +2563,8 @@
         activeCatalogParam = '';
         activeGhParam = '';
         sourceInput.value = spec.label || spec.shareUrl;
+        loadedSourceInputValue = sourceInput.value.trim();
+        updateSourceLoadButtonState();
         sourceResetBtn.classList.remove('is-hidden');
         if (updateHistory) {
           updateUrlQuery({ song: spec.shareUrl });
@@ -2498,6 +2576,8 @@
           songFileSizesBytes.push(loaded.byteSize);
           finishCatalogRender(runAutoPlay, 0);
         } catch (loadError) {
+          loadedSourceInputValue = '';
+          updateSourceLoadButtonState();
           showError(loadError && loadError.message ? loadError.message : String(loadError));
         }
       }
@@ -2508,6 +2588,8 @@
         activeCatalogParam = '';
         activeGhParam = spec.ghParam;
         sourceInput.value = spec.ghParam;
+        loadedSourceInputValue = sourceInput.value.trim();
+        updateSourceLoadButtonState();
         sourceResetBtn.classList.remove('is-hidden');
         if (updateHistory) {
           updateUrlQuery({ gh: spec.ghParam });
@@ -2551,6 +2633,8 @@
           }
           finishCatalogRender(runAutoPlay, -1);
         } catch (loadError) {
+          loadedSourceInputValue = '';
+          updateSourceLoadButtonState();
           showError(loadError && loadError.message ? loadError.message : String(loadError));
         }
       }
@@ -2578,6 +2662,8 @@
         const firstRel = jsFiles[0].webkitRelativePath || jsFiles[0].name;
         const folderLabel = firstRel.indexOf('/') !== -1 ? firstRel.split('/')[0] : 'Local folder';
         sourceInput.value = folderLabel;
+        loadedSourceInputValue = sourceInput.value.trim();
+        updateSourceLoadButtonState();
         sourceResetBtn.classList.remove('is-hidden');
         updateUrlQuery({});
 
@@ -2617,6 +2703,8 @@
           }
           finishCatalogRender(false, -1);
         } catch (loadError) {
+          loadedSourceInputValue = '';
+          updateSourceLoadButtonState();
           showError(loadError && loadError.message ? loadError.message : String(loadError));
         }
       }
@@ -2635,11 +2723,16 @@
       }
 
       sourceLoadBtn.addEventListener('click', function () {
+        if (!canLoadSourceInput()) {
+          return;
+        }
         loadFromSourceInput(sourceInput.value, true, false);
       });
 
+      sourceInput.addEventListener('input', updateSourceLoadButtonState);
+
       sourceInput.addEventListener('keydown', function (keyEvent) {
-        if (keyEvent.key === 'Enter') {
+        if (keyEvent.key === 'Enter' && canLoadSourceInput()) {
           loadFromSourceInput(sourceInput.value, true, false);
         }
       });
