@@ -1551,8 +1551,14 @@
       const desc = SONG_DESCRIPTORS[state.songIndex] || null;
       const compiled = REGISTERED_SONGS[state.songIndex] || null;
       const effectiveBpm = compiled ? getEffectiveBpm(compiled) : (desc ? desc.bpm : 0);
-      const effectiveLoopSec = compiled ? (compiled.totalBars * STEPS_PER_BAR) * (60 / effectiveBpm / 4) : (desc ? desc.loopDurationSeconds : 0);
       const isLooping = !state.playAllMode && typeof onSongEnd !== 'function';
+      const playPct = compiled && compiled.playPercent > 0 && compiled.playPercent < 100 ? compiled.playPercent : 100;
+      const effectiveSteps = compiled
+        ? (!isLooping && playPct < 100
+          ? Math.max(STEPS_PER_BAR, Math.round(compiled.totalBars * STEPS_PER_BAR * (playPct / 100)))
+          : compiled.totalBars * STEPS_PER_BAR)
+        : 0;
+      const effectiveLoopSec = compiled ? effectiveSteps * (60 / effectiveBpm / 4) : (desc ? desc.loopDurationSeconds : 0);
       let elapsedSeconds = 0;
       let sectionLabel = '';
       if (desc && compiled && (state.playing || state.paused)) {
@@ -1770,6 +1776,10 @@
 
         const hasSongEndCallback = typeof onSongEnd === 'function';
         const isLooping = !playAllMode && !hasSongEndCallback;
+        const playPct = compiled.playPercent > 0 && compiled.playPercent < 100 ? compiled.playPercent : 100;
+        const playSteps = !isLooping && playPct < 100
+          ? Math.max(STEPS_PER_BAR, Math.round(totalSongSteps * (playPct / 100)))
+          : totalSongSteps;
         let nextStepTime = startAudioTime;
         let nextStepIndex = initialStep;
         let finishScheduled = false;
@@ -1780,13 +1790,18 @@
           }
           const horizonTime = engine.audioCtx.currentTime + LOOKAHEAD_SECONDS;
           while (nextStepTime < horizonTime) {
-            if (!isLooping && nextStepIndex >= totalSongSteps) {
+            if (!isLooping && nextStepIndex >= playSteps) {
               finishScheduled = true;
               if (state.schedulerTimerId !== null) {
                 clearInterval(state.schedulerTimerId);
                 state.schedulerTimerId = null;
               }
-              const remainingSeconds = Math.max(0, nextStepTime - engine.audioCtx.currentTime) + (playAllMode ? state.gapSeconds : 0);
+              if (playPct < 100 && buses && buses.songBus) {
+                const fadeAt = Math.max(engine.audioCtx.currentTime, nextStepTime);
+                buses.songBus.gain.setValueAtTime(1.0, fadeAt);
+                buses.songBus.gain.linearRampToValueAtTime(GAIN_FLOOR, fadeAt + 0.18);
+              }
+              const remainingSeconds = Math.max(0, nextStepTime - engine.audioCtx.currentTime) + (playPct < 100 ? 0.18 : 0) + (playAllMode ? state.gapSeconds : 0);
               state.gapTimerId = setTimeout(function () {
                 if (currentSession === state.sessionId && state.playing) {
                   if (playAllMode) {
@@ -3246,6 +3261,39 @@
     ].filter(Boolean).join('\n');
   }
 
+  function setSongPlayPercent(songIndex, playPercent) {
+    const compiled = REGISTERED_SONGS[songIndex];
+    const desc = SONG_DESCRIPTORS[songIndex];
+    if (!compiled || !desc) {
+      return;
+    }
+    const pct = (typeof playPercent === 'number' && Number.isFinite(playPercent) && playPercent > 0 && playPercent < 100)
+      ? Math.round(playPercent)
+      : 100;
+    compiled.playPercent = pct;
+    desc.playPercent = pct;
+  }
+
+  function applyCatalogPlayPercents(catalogEntries) {
+    if (!Array.isArray(catalogEntries)) {
+      return;
+    }
+    const byId = Object.create(null);
+    for (let entryIdx = 0; entryIdx < catalogEntries.length; entryIdx++) {
+      const entry = catalogEntries[entryIdx];
+      if (entry && typeof entry === 'object' && typeof entry.file === 'string' && typeof entry.playPercent === 'number') {
+        const stem = entry.file.split('/').pop().replace(/\.js$/i, '');
+        byId[stem] = entry.playPercent;
+      }
+    }
+    for (let songIdx = 0; songIdx < SONG_DESCRIPTORS.length; songIdx++) {
+      const desc = SONG_DESCRIPTORS[songIdx];
+      if (desc && Object.prototype.hasOwnProperty.call(byId, desc.id)) {
+        setSongPlayPercent(songIdx, byId[desc.id]);
+      }
+    }
+  }
+
   rootScope.AudioEngine = {
     SONGS: SONG_DESCRIPTORS,
     PRESETS: INSTRUMENT_PRESETS,
@@ -3253,6 +3301,8 @@
     registerPreset: registerPreset,
     getPreset: getPreset,
     registerSong: registerSong,
+    setSongPlayPercent: setSongPlayPercent,
+    applyCatalogPlayPercents: applyCatalogPlayPercents,
     getSongById: getSongById,
     pickRandomSong: pickRandomSong,
     computeSongMetricsHashes: computeSongMetricsHashes,

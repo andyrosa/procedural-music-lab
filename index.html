@@ -371,6 +371,18 @@
       text-align: right;
     }
 
+    .partial-badge {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid #f5b97166;
+      background: #f5b97122;
+      color: #ffcf78;
+      font-size: 11px;
+      font-weight: 600;
+      vertical-align: middle;
+    }
     .col-description {
       white-space: normal;
       max-width: 340px;
@@ -851,7 +863,19 @@
         padding: 5px 12px;
       }
 
-      .col-description {
+      .partial-badge {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid #f5b97166;
+      background: #f5b97122;
+      color: #ffcf78;
+      font-size: 11px;
+      font-weight: 600;
+      vertical-align: middle;
+    }
+    .col-description {
         order: 6;
         flex: 0 0 100%;
         max-width: none;
@@ -1820,7 +1844,18 @@
           const lengthCell = document.createElement('td');
           lengthCell.className = 'col-bpm col-spec';
           lengthCell.setAttribute('data-label', 'Length');
-          lengthCell.textContent = Math.round(song.loopDurationSeconds) + ' s';
+          const fullSec = Math.round(song.loopDurationSeconds);
+          if (song.playPercent && song.playPercent < 100) {
+            const partialSec = Math.round(song.loopDurationSeconds * (song.playPercent / 100));
+            lengthCell.appendChild(document.createTextNode(partialSec + 's'));
+            const partialBadge = document.createElement('span');
+            partialBadge.className = 'partial-badge';
+            partialBadge.textContent = song.playPercent + '%';
+            partialBadge.title = 'Plays ' + song.playPercent + '% of ' + fullSec + ' s in Play All and in-game';
+            lengthCell.appendChild(partialBadge);
+          } else {
+            lengthCell.textContent = fullSec + ' s';
+          }
 
           const sizeCell = document.createElement('td');
           sizeCell.className = 'col-bpm col-spec';
@@ -2521,6 +2556,19 @@
         sourceLoadBtn.disabled = !canLoadSourceInput();
       }
 
+      function normalizeCatalogEntry(entry) {
+        if (typeof entry === 'string') {
+          return { path: entry, playPercent: 100 };
+        }
+        if (entry && typeof entry === 'object' && typeof entry.file === 'string') {
+          const pct = typeof entry.playPercent === 'number' && Number.isFinite(entry.playPercent)
+            ? entry.playPercent
+            : 100;
+          return { path: entry.file, playPercent: pct };
+        }
+        return null;
+      }
+
       async function loadCatalogFromUrl(targetPath, updateHistory, runAutoPlay) {
         const cleanPath = (targetPath || '').trim() || DEFAULT_CATALOG_PATH;
         const isDefault = cleanPath === DEFAULT_CATALOG_PATH;
@@ -2542,12 +2590,17 @@
             throw new Error('Catalog did not define window.MUSIC_LAB_CATALOG: ' + cleanPath);
           }
           for (let entryIndex = 0; entryIndex < window.MUSIC_LAB_CATALOG.length; entryIndex++) {
-            const entryPath = window.MUSIC_LAB_CATALOG[entryIndex];
-            const resolvedUrl = new URL(entryPath, catalogUrl).href;
+            const spec = normalizeCatalogEntry(window.MUSIC_LAB_CATALOG[entryIndex]);
+            if (!spec) continue;
+            const resolvedUrl = new URL(spec.path, catalogUrl).href;
             songScriptUrls.push(resolvedUrl);
             songShareUrls.push(null);
             songFileSizesBytes.push(null);
+            const prevCount = audioEngine.SONGS.length;
             await loadScript(resolvedUrl);
+            if (audioEngine.SONGS.length > prevCount && typeof audioEngine.setSongPlayPercent === 'function') {
+              audioEngine.setSongPlayPercent(audioEngine.SONGS.length - 1, spec.playPercent);
+            }
           }
           finishCatalogRender(runAutoPlay, -1);
         } catch (loadError) {
@@ -2676,10 +2729,12 @@
             await loadScript(catalogBlobUrl);
             if (Array.isArray(window.MUSIC_LAB_CATALOG)) {
               for (let entryIdx = 0; entryIdx < window.MUSIC_LAB_CATALOG.length; entryIdx++) {
-                const entryName = window.MUSIC_LAB_CATALOG[entryIdx].split('/').pop();
+                const spec = normalizeCatalogEntry(window.MUSIC_LAB_CATALOG[entryIdx]);
+                if (!spec) continue;
+                const entryName = spec.path.split('/').pop();
                 const matchedFile = fileByName.get(entryName);
                 if (matchedFile) {
-                  orderedFiles.push(matchedFile);
+                  orderedFiles.push({ file: matchedFile, playPercent: spec.playPercent });
                 }
               }
             }
@@ -2693,13 +2748,19 @@
           }
 
           for (let fileIdx = 0; fileIdx < orderedFiles.length; fileIdx++) {
-            const songFile = orderedFiles[fileIdx];
+            const entry = orderedFiles[fileIdx];
+            const songFile = entry && entry.file ? entry.file : entry;
+            const playPercent = entry && typeof entry.playPercent === 'number' ? entry.playPercent : 100;
             const songBlobUrl = URL.createObjectURL(songFile);
             activeBlobUrls.push(songBlobUrl);
             songScriptUrls.push(songBlobUrl);
             songShareUrls.push(null);
             songFileSizesBytes.push(songFile.size);
+            const prevCount = audioEngine.SONGS.length;
             await loadScript(songBlobUrl);
+            if (audioEngine.SONGS.length > prevCount && typeof audioEngine.setSongPlayPercent === 'function') {
+              audioEngine.setSongPlayPercent(audioEngine.SONGS.length - 1, playPercent);
+            }
           }
           finishCatalogRender(false, -1);
         } catch (loadError) {
