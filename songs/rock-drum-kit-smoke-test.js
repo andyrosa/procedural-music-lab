@@ -6,7 +6,7 @@
     title: 'Rock Drum Kit Smoke Test',
     keyLabel: 'Unpitched',
     description: 'Thirteen-voice rock drum kit with cowbell and ride edge swept left to right, one section per drum piece',
-    metrics: { engineHash: '37438414', songHash: '7d94caf6', integratedLufs: -17.2, maxMomentaryLufs: -9.6, spectrum: [57, 59, 60, 74, 91, 96, 97, 100, 98, 86, 80, 77, 59, 52, 59, 44, 62, 52, 31, 32, 46, 48, 37, 36, 33, 32, 30, 26, 20, 10, 0] },
+    metrics: { engineHash: '729b67b6', songHash: '7d94caf6', integratedLufs: -17.2, maxMomentaryLufs: -9.6, spectrum: [57, 59, 61, 74, 91, 96, 97, 100, 98, 86, 80, 77, 59, 52, 59, 44, 62, 52, 31, 31, 46, 48, 37, 34, 33, 33, 31, 26, 20, 10, 0] },
     reverbSend: 0.22,
     delaySend: 0.0,
     instruments: {

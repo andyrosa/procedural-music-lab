@@ -59,6 +59,11 @@
   const MP3_PCM_NEG_SCALE = 32768;
   const MP3_PCM_POS_SCALE = 32767;
   const OFFLINE_CHUNK_BARS = 4;
+  // Offline renders draw their noise from this fixed seed, so that measuring an unchanged song
+  // again gives nearly the same values and a metrics diff shows real changes. With Math.random,
+  // repeated LUFS-M values differed by up to 1.0 LU; with this seed, LUFS values repeated and
+  // 4 of 15 songs differed by 1 to 2 points in one or two spectrum bands (2026-12-07).
+  const OFFLINE_RENDER_RANDOM_SEED = 0x5eed1234;
   const SOUNDBOARD_DURATION_SECONDS = 0.22;
   const SOUNDBOARD_MODES_HZ = [92, 138, 196, 274, 388, 540, 790, 1180, 1740];
   const GUITAR_BODY_DURATION_SECONDS = 0.16;
@@ -179,17 +184,29 @@
     return sineValue - Math.floor(sineValue);
   }
 
-  function createWhiteNoiseBuffer(audioCtx, durationSeconds) {
+  // mulberry32: returns a function that yields values in [0, 1), like Math.random.
+  function createSeededRandom(seed) {
+    let state = seed >>> 0;
+    return function nextSeededUnit() {
+      state = (state + 0x6D2B79F5) >>> 0;
+      let mixed = state;
+      mixed = Math.imul(mixed ^ (mixed >>> 15), mixed | 1);
+      mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function createWhiteNoiseBuffer(audioCtx, durationSeconds, randomUnit) {
     const frameCount = Math.ceil(audioCtx.sampleRate * durationSeconds);
     const buffer = audioCtx.createBuffer(1, frameCount, audioCtx.sampleRate);
     const channelData = buffer.getChannelData(0);
     for (let sampleIndex = 0; sampleIndex < frameCount; sampleIndex++) {
-      channelData[sampleIndex] = Math.random() * 2 - 1;
+      channelData[sampleIndex] = randomUnit() * 2 - 1;
     }
     return buffer;
   }
 
-  function createStereoImpulseBuffer(audioCtx) {
+  function createStereoImpulseBuffer(audioCtx, randomUnit) {
     const sampleRate = audioCtx.sampleRate;
     const totalSamples = Math.ceil(sampleRate * REVERB_DURATION_SECONDS);
     const preDelaySamples = Math.floor(sampleRate * REVERB_PREDELAY_SECONDS);
@@ -208,7 +225,7 @@
       for (let sampleIndex = preDelaySamples; sampleIndex < totalSamples; sampleIndex++) {
         const elapsed = (sampleIndex - preDelaySamples) / sampleRate;
         const envelope = Math.exp(-REVERB_DECAY_RATE * elapsed);
-        lowpassState += REVERB_DAMP_ALPHA * (Math.random() * 2 - 1 - lowpassState);
+        lowpassState += REVERB_DAMP_ALPHA * (randomUnit() * 2 - 1 - lowpassState);
         channelData[sampleIndex] += lowpassState * envelope * 0.45;
       }
     }
@@ -235,7 +252,7 @@
     return audioCtx.createPeriodicWave(realPart, imagPart, { disableNormalization: false });
   }
 
-  function createAudioEngine(existingAudioCtx, destinationNode, initialVolume) {
+  function createAudioEngine(existingAudioCtx, destinationNode, initialVolume, randomUnit) {
     let audioCtx = existingAudioCtx;
     if (!audioCtx) {
       const AudioCtor = rootScope.AudioContext || rootScope.webkitAudioContext;
@@ -283,7 +300,7 @@
 
     const reverbInput = audioCtx.createGain();
     const convolver = audioCtx.createConvolver();
-    convolver.buffer = createStereoImpulseBuffer(audioCtx);
+    convolver.buffer = createStereoImpulseBuffer(audioCtx, randomUnit);
     const reverbReturn = audioCtx.createGain();
     reverbReturn.gain.value = 0.9;
     reverbInput.connect(convolver);
@@ -329,7 +346,8 @@
       masterGain: masterGain,
       reverbInput: reverbInput,
       delayInput: delayInput,
-      noiseBuffer: createWhiteNoiseBuffer(audioCtx, NOISE_BUFFER_SECONDS),
+      noiseBuffer: createWhiteNoiseBuffer(audioCtx, NOISE_BUFFER_SECONDS, randomUnit),
+      randomUnit: randomUnit,
       curves: {
         softClip: createCurve(SOFT_CLIP_DRIVE, 0, true),
         overdrive: createCurve(OVERDRIVE_DRIVE, OVERDRIVE_BIAS, false),
@@ -378,7 +396,7 @@
 
     let excitationPrev = 0;
     for (let lineIndex = 0; lineIndex < delayLength; lineIndex++) {
-      const whiteSample = Math.random() * 2 - 1;
+      const whiteSample = engine.randomUnit() * 2 - 1;
       excitationPrev = excitationPrev * (1 - brightness * 0.65) + whiteSample * (brightness * 0.65 + 0.35);
       delayLine[lineIndex] = excitationPrev;
     }
@@ -423,7 +441,7 @@
     let exciterState = 0;
     for (let sampleIdx = 0; sampleIdx < exciterSamples; sampleIdx++) {
       const env = Math.sin((Math.PI * sampleIdx) / exciterSamples);
-      const rawNoise = Math.random() * 2 - 1;
+      const rawNoise = engine.randomUnit() * 2 - 1;
       exciterState += exciterSmooth * (rawNoise - exciterState);
       outputData[sampleIdx] = exciterState * env * exciterMix;
     }
@@ -438,7 +456,7 @@
       }
       const modeGain = mode.gain;
       const decayRate = 1 / Math.max(0.01, mode.decay);
-      let phase = (Math.random() - 0.5) * 0.4;
+      let phase = (engine.randomUnit() - 0.5) * 0.4;
       for (let sampleIdx = 0; sampleIdx < totalSamples; sampleIdx++) {
         const elapsed = sampleIdx / sampleRate;
         const env = Math.exp(-decayRate * elapsed) * (1 - Math.exp(-elapsed / 0.0025));
@@ -546,6 +564,20 @@
       }
     }
     return currentNode;
+  }
+
+  function syncWorkletPort(workletPort) {
+    return new Promise(function (resolve) {
+      function handleReply(msgEvent) {
+        if (msgEvent.data && msgEvent.data.type === 'synced') {
+          workletPort.removeEventListener('message', handleReply);
+          resolve();
+        }
+      }
+      workletPort.addEventListener('message', handleReply);
+      workletPort.start();
+      workletPort.postMessage({ type: 'sync' });
+    });
   }
 
   // Layer 2: Patch Evaluator compiles declarative instrument patches into a
@@ -856,7 +888,7 @@
           noiseSrc.connect(sourceTarget);
         }
         nodesToDisconnect.push(noiseSrc);
-        stoppableSources.push({ node: noiseSrc, stopTime: releaseEnd + 0.02, offset: Math.random() * 0.4 });
+        stoppableSources.push({ node: noiseSrc, stopTime: releaseEnd + 0.02, offset: engine.randomUnit() * 0.4 });
       } else if (sourceSpec.type === 'metal') {
         const clusterGain = audioCtx.createGain();
         clusterGain.gain.value = sourceSpec.clusterGain !== undefined ? sourceSpec.clusterGain : 0.14;
@@ -890,7 +922,7 @@
           layerFilter.connect(layerGain);
           layerGain.connect(sourceTarget);
           nodesToDisconnect.push(layerSrc, layerFilter, layerGain);
-          stoppableSources.push({ node: layerSrc, stopTime: releaseEnd + 0.02, offset: Math.random() * 0.35 });
+          stoppableSources.push({ node: layerSrc, stopTime: releaseEnd + 0.02, offset: engine.randomUnit() * 0.35 });
         } else if (layerSpec.type === 'karplus') {
           const pickDur = Math.min(layerSpec.maxDur, safeDur + 0.08);
           const pickSrc = audioCtx.createBufferSource();
@@ -1095,10 +1127,26 @@
       }
     }
 
+    // A worklet port delivers note events asynchronously, so an offline render that resumed at
+    // once could reach a note's start frame before the processor received the note, start it
+    // late, and change its voice seed. Ports deliver messages in order, so the reply to a sync
+    // message proves that the processor holds every note posted before it.
+    function syncWorklets() {
+      const replies = [];
+      for (let nameIndex = 0; nameIndex < instrumentNames.length; nameIndex++) {
+        const instPatch = compiled[instrumentNames[nameIndex]];
+        if (instPatch.workletNode) {
+          replies.push(syncWorkletPort(instPatch.workletNode.port));
+        }
+      }
+      return Promise.all(replies);
+    }
+
     return {
       trigger: trigger,
       setInstrumentMuted: setInstrumentMuted,
       applyMutedSet: applyMutedSet,
+      syncWorklets: syncWorklets,
       dispose: dispose,
     };
   }
@@ -1642,7 +1690,7 @@
 
     function ensureEngineReady() {
       if (!state.engine) {
-        state.engine = createAudioEngine(externalAudioCtx, externalDestination, state.volume);
+        state.engine = createAudioEngine(externalAudioCtx, externalDestination, state.volume, Math.random);
         if (typeof state.engine.audioCtx.createAnalyser === 'function') {
           const analyser = state.engine.audioCtx.createAnalyser();
           analyser.fftSize = DIAG_ANALYSER_FFT_SIZE;
@@ -2128,7 +2176,7 @@
       : Promise.resolve();
 
     return workletReady.then(function () {
-      const engine = createAudioEngine(offlineCtx, destinationNode, 1.0);
+      const engine = createAudioEngine(offlineCtx, destinationNode, 1.0, createSeededRandom(OFFLINE_RENDER_RANDOM_SEED));
       const buses = buildSongBuses(engine, songDef);
       const cleanupQueue = [];
       const runtime = createSongRuntime(engine, buses, songDef.instruments, cleanupQueue);
@@ -2204,7 +2252,9 @@
             pruneFinished(suspendTime);
             scheduleBarRange(nextChunkBar, nextChunkBar + OFFLINE_CHUNK_BARS);
             scheduleNextChunk(nextChunkBar + OFFLINE_CHUNK_BARS);
-            return offlineCtx.resume();
+            return runtime.syncWorklets().then(function () {
+              return offlineCtx.resume();
+            });
           });
         }
         scheduleBarRange(0, OFFLINE_CHUNK_BARS);
@@ -2213,7 +2263,9 @@
         scheduleBarRange(0, compiled.totalBars);
       }
 
-      return offlineCtx.startRendering().then(function (renderedBuffer) {
+      return runtime.syncWorklets().then(function () {
+        return offlineCtx.startRendering();
+      }).then(function (renderedBuffer) {
         pruneFinished(Infinity);
         runtime.dispose();
         engine.dispose();
@@ -2592,9 +2644,21 @@
       spectrumFftSize: SPECTRUM_FFT_SIZE,
       isoThirdOctaveHz: ISO_THIRD_OCTAVE_HZ,
       spectrumRangeDb: SPECTRUM_RANGE_DB,
+      offlineRandomSeed: OFFLINE_RENDER_RANDOM_SEED,
     };
+    // dsp-worklet.js runs in the AudioWorklet scope, where this engine cannot read it, so the
+    // page also loads it as a script, which leaves its definition function on the global object.
+    const dspWorkletDefinition = rootScope.defineDspWorkletProcessors;
+    if (typeof dspWorkletDefinition !== 'function') {
+      throw new Error('Load dsp-worklet.js as a script before computing metrics hashes, because the engine hash covers the AudioWorklet instrument models.');
+    }
     const dspSources = [
       JSON.stringify(dspConstants),
+      dspWorkletDefinition.toString(),
+      createSeededRandom.toString(),
+      createWhiteNoiseBuffer.toString(),
+      createStereoImpulseBuffer.toString(),
+      syncWorkletPort.toString(),
       createAudioEngine.toString(),
       buildSongBuses.toString(),
       createSongRuntime.toString(),

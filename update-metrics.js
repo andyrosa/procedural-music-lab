@@ -10,7 +10,12 @@ const { spawn } = require('child_process');
 const MUSIC_LAB_DIR = __dirname;
 const DEFAULT_SONGS_DIR = path.join(MUSIC_LAB_DIR, 'songs');
 const CATALOG_FILE_NAME = 'catalog.js';
-const PER_SONG_TIMEOUT_MS = 120000;
+// A song's render time grows with its length and with the number of parallel renders, so a fixed
+// timeout failed the longest song: still-cold-outside took 48 s alone and over 120 s among 6
+// parallel renders (2026-12-07). The timeout is a fixed allowance for browser startup plus a
+// multiple of the song's length.
+const TIMEOUT_BASE_MS = 60000;
+const TIMEOUT_MS_PER_SONG_SECOND = 4000;
 const RESERVED_CORES = 2;
 const DEFAULT_CONCURRENCY = Math.max(1, os.cpus().length - RESERVED_CORES);
 const DEFAULT_BROWSER_PATHS = [
@@ -98,6 +103,8 @@ function loadSongsAndHashes(songsDir, songFiles) {
 
   const engineSource = fs.readFileSync(path.join(MUSIC_LAB_DIR, 'audio-engine.js'), 'utf8');
   vm.runInContext(engineSource, context, { filename: 'audio-engine.js' });
+  const workletSource = fs.readFileSync(path.join(MUSIC_LAB_DIR, 'dsp-worklet.js'), 'utf8');
+  vm.runInContext(workletSource, context, { filename: 'dsp-worklet.js' });
   const instrumentsDir = path.join(MUSIC_LAB_DIR, 'instruments');
   if (fs.existsSync(instrumentsDir)) {
     const instFiles = fs.readdirSync(instrumentsDir).filter(function (name) { return name.endsWith('.js'); }).sort();
@@ -124,6 +131,9 @@ function loadSongsAndHashes(songsDir, songFiles) {
   return sandbox.AudioEngine.SONGS.map(function (song, songIndex) {
     const expected = sandbox.AudioEngine.computeSongMetricsHashes(songIndex);
     const cached = song.metrics;
+    if (!Number.isFinite(song.loopDurationSeconds) || song.loopDurationSeconds <= 0) {
+      throw new Error('Song ' + song.id + ' has no positive loopDurationSeconds, so its measurement timeout cannot be computed.');
+    }
     const isCurrent = Boolean(
       cached
       && cached.engineHash === expected.engineHash
@@ -138,6 +148,7 @@ function loadSongsAndHashes(songsDir, songFiles) {
       fileName: fileBySongId[song.id],
       expectedEngineHash: expected.engineHash,
       expectedSongHash: expected.songHash,
+      timeoutMs: TIMEOUT_BASE_MS + Math.ceil(song.loopDurationSeconds * TIMEOUT_MS_PER_SONG_SECOND),
       cached: cached,
       isCurrent: isCurrent,
     };
@@ -152,6 +163,7 @@ function buildMeasureHtml(fileName, songId, instrumentFiles) {
     '<!DOCTYPE html>',
     '<html lang="en"><head><meta charset="utf-8"></head><body>',
     '<script src="/audio-engine.js"></script>',
+    '<script src="/dsp-worklet.js"></script>',
   ].concat(instScripts, [
     '<script src="/songs/' + fileName + '"></script>',
     '<script>',
@@ -184,8 +196,7 @@ async function measureSongsInBrowser(browserPath, songsDir, targetEntries, concu
   const instrumentFiles = fs.existsSync(instrumentsDir)
     ? fs.readdirSync(instrumentsDir).filter(function (name) { return name.endsWith('.js'); }).sort()
     : [];
-  const workletPath = path.join(MUSIC_LAB_DIR, 'dsp-worklet.js');
-  const workletJs = fs.existsSync(workletPath) ? fs.readFileSync(workletPath, 'utf8') : null;
+  const workletJs = fs.readFileSync(path.join(MUSIC_LAB_DIR, 'dsp-worklet.js'), 'utf8');
   const entryBySongId = new Map();
   const pendingBySongId = new Map();
   for (let entryIndex = 0; entryIndex < targetEntries.length; entryIndex++) {
@@ -216,7 +227,7 @@ async function measureSongsInBrowser(browserPath, songsDir, targetEntries, concu
         return;
       }
     }
-    if (req.method === 'GET' && req.url === '/dsp-worklet.js' && workletJs !== null) {
+    if (req.method === 'GET' && req.url === '/dsp-worklet.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
       res.end(workletJs);
       return;
@@ -296,8 +307,8 @@ async function measureSongsInBrowser(browserPath, songsDir, targetEntries, concu
       }
 
       const timeoutHandle = setTimeout(function () {
-        finish(new Error('Timed out waiting for song ' + entry.id + ' after ' + PER_SONG_TIMEOUT_MS + 'ms. Stderr: ' + stderrText.trim()));
-      }, PER_SONG_TIMEOUT_MS);
+        finish(new Error('Timed out waiting for song ' + entry.id + ' after ' + entry.timeoutMs + 'ms. Stderr: ' + stderrText.trim()));
+      }, entry.timeoutMs);
 
       pendingBySongId.set(entry.id, {
         resolve: function (item) { finish(null, item); },
