@@ -1,0 +1,44 @@
+iOS Silent Mode and Audio Breaks in Web Audio Pages
+Date: 2026-12-08
+Device: iPhone "L phone", iOS 15.8.8, Safari 15.6 (user agent Version/15.6.8), Web Audio sample rate 48000 Hz.
+Method: ios_webkit_debug_proxy 1.9.1 on Windows 10 over USB; JavaScript evaluated in the live page at
+https://andyrosa.github.io/procedural-music-lab/. "Audio clock" is AudioContext.currentTime sampled every
+10 ms against performance.now(); an audio clock that advances slower than real time means the device dropped
+audio output, which the listener heard as breaks.
+
+1. Silent mode mutes Web Audio
+
+- With the Ring/Silent switch on Silent (orange showing), the Music Lab diagnostics panel showed Context
+  "running", Rate 48000 Hz, Peak about -16 dBFS, Session "unsupported" (iOS 15 has no navigator.audioSession),
+  and the listener heard nothing.
+- A looping silent <audio> element (0.5 s of 8-bit PCM silence, started inside a user gesture) made the
+  same playing song audible within seconds, with the switch still on Silent.
+- The listener confirmed afterward that the switch had shown orange during the test.
+
+2. Audio clock without and with the silent <audio> element (Music Lab, 10 s samples)
+
+| Condition                                          | Audio clock per 10 s of real time |
+| -------------------------------------------------- | --------------------------------- |
+| No silent element, each of the 5 built-in songs    | 5.6 s (56.2 to 56.3 percent)      |
+| Silent element, 0.5 s looping WAV, 3 songs         | 9.92 s (99.2 to 99.3 percent)     |
+| Silent element, 120 s WAV                          | 9.95 s (99.6 percent)             |
+| Silent element, endless silent MediaStream         | 9.93 s (99.4 percent)             |
+| Element removed after it had played, 3 samples     | 9.92 to 9.96 s (99.2 to 99.6)     |
+
+The listener reported that the sound "now sounds much better" after the silent element started.
+Hypothesis: once the page has entered the iOS "playback" session, the session persists for the page.
+
+3. Remaining breaks were not caused by the engine's computing cost
+
+- Later the piano song lost 3.7 percent of real time and the drum song collapsed to 79.4 percent, even with
+  every worklet limit, the reverb length, and the voice counts reduced.
+- Once the battery had risen from about 20 to 28 percent while charging, all 5 songs kept 99.9 to 100 percent
+  of real time with the original values (28 piano modes, 32/16/8 voices, 8 hammer substeps, 2.1 s reverb),
+  and the listener reported all songs clean.
+- Hypothesis, not verified: iOS slowed the processor because of the low or worn battery.
+
+4. Fix verification
+
+- The engine change that starts the silent element on the Play tap (audio-engine.js, claimPlaybackSession)
+  was loaded into the live page over USB in place of the published audio-engine.js; with Silent mode on,
+  the listener heard the song.
