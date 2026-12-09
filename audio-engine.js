@@ -78,6 +78,60 @@
     : 'dsp-worklet.js';
   const WORKLET_LOADED_BY_CTX = typeof WeakMap === 'function' ? new WeakMap() : null;
 
+  // iOS plays Web Audio in its "ambient" audio session, which the Ring/Silent switch mutes, and plays a
+  // media element in its "playback" session, which the switch leaves audible. The session keeper is a
+  // looping silent <audio> element that moves the page into the "playback" session.
+  // Finding (iPhone, iOS 15.8.8, Safari 15.6, 2026-12-08): with Silent mode on, this page's Web Audio was
+  // inaudible while the context ran at a peak of -16 dBFS, and audible while a silent <audio> element looped.
+  // Without the element the audio clock advanced 5.6 s per 10 s of real time (audible breaks); with it, 9.9 s.
+  // Evidence: docs/evidence/ios-silent-audio/results.txt.
+  const SESSION_KEEPER_SAMPLE_RATE = 8000;
+  const SESSION_KEEPER_SAMPLE_COUNT = 4000;
+  const WAV_HEADER_BYTES = 44;
+  const WAV_FORMAT_CHUNK_BYTES = 16;
+  const WAV_PCM_FORMAT = 1;
+  const WAV_SILENT_8_BIT_SAMPLE = 0x80;
+
+  function isIosDevice() {
+    if (typeof navigator === 'undefined') {
+      return false;
+    }
+    // iPadOS 13 and later reports the platform "MacIntel"; its touch points tell it from a Mac.
+    return /iPhone|iPad|iPod/.test(navigator.userAgent)
+      || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  }
+
+  function createSessionKeeper() {
+    const wavBytes = new ArrayBuffer(WAV_HEADER_BYTES + SESSION_KEEPER_SAMPLE_COUNT);
+    const view = new DataView(wavBytes);
+    function writeTag(byteOffset, tag) {
+      for (let charIndex = 0; charIndex < tag.length; charIndex++) {
+        view.setUint8(byteOffset + charIndex, tag.charCodeAt(charIndex));
+      }
+    }
+    // 8-bit mono PCM: one byte per sample, so the byte rate equals the sample rate and the block size is 1.
+    writeTag(0, 'RIFF');
+    view.setUint32(4, WAV_HEADER_BYTES - 8 + SESSION_KEEPER_SAMPLE_COUNT, true);
+    writeTag(8, 'WAVE');
+    writeTag(12, 'fmt ');
+    view.setUint32(16, WAV_FORMAT_CHUNK_BYTES, true);
+    view.setUint16(20, WAV_PCM_FORMAT, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, SESSION_KEEPER_SAMPLE_RATE, true);
+    view.setUint32(28, SESSION_KEEPER_SAMPLE_RATE, true);
+    view.setUint16(32, 1, true);
+    view.setUint16(34, 8, true);
+    writeTag(36, 'data');
+    view.setUint32(40, SESSION_KEEPER_SAMPLE_COUNT, true);
+    new Uint8Array(wavBytes, WAV_HEADER_BYTES).fill(WAV_SILENT_8_BIT_SAMPLE);
+
+    const keeper = document.createElement('audio');
+    keeper.loop = true;
+    keeper.setAttribute('playsinline', '');
+    keeper.src = URL.createObjectURL(new Blob([wavBytes], { type: 'audio/wav' }));
+    return keeper;
+  }
+
   function songUsesWorklet(songDef) {
     if (!songDef || !songDef.instruments) {
       return false;
@@ -1589,7 +1643,34 @@
       transposeSemitones: 0,
       mutedBySong: {},
       volume: clampValue(typeof initialVolume === 'number' ? initialVolume : DEFAULT_VOLUME, 0, 1),
+      sessionKeeper: null,
     };
+
+    // A player that receives its AudioContext from the host page leaves the audio session to that page,
+    // which knows when its sound is wanted; the Small Theft Auto game keeps its own session keeper.
+    function claimPlaybackSession(engine) {
+      if (!engine.ownsAudioContext || !isIosDevice()) {
+        return;
+      }
+      if (navigator.audioSession) {
+        navigator.audioSession.type = 'playback';
+      }
+      if (!state.sessionKeeper) {
+        state.sessionKeeper = createSessionKeeper();
+      }
+      if (state.sessionKeeper.paused) {
+        // iOS rejects play() outside a user gesture; the next Play tap tries again.
+        state.sessionKeeper.play().catch(function () {});
+      }
+    }
+
+    // A playing session keeper holds the iOS playback session, which shows a player on the lock screen and
+    // stops music from other apps, so it plays only while a song plays.
+    function releasePlaybackSession() {
+      if (state.sessionKeeper) {
+        state.sessionKeeper.pause();
+      }
+    }
 
     function getEffectiveBpm(compiled) {
       return state.bpmOverride !== null ? state.bpmOverride : compiled.def.score.bpm;
@@ -1717,6 +1798,7 @@
       state.elapsedOffsetSeconds = 0;
       state.bpmOverride = null;
       state.transposeSemitones = 0;
+      releasePlaybackSession();
       notifyStateChange();
     }
 
@@ -1733,6 +1815,7 @@
       state.playing = false;
       state.paused = true;
       state.elapsedOffsetSeconds = frozenElapsed;
+      releasePlaybackSession();
       notifyStateChange();
     }
 
@@ -1799,7 +1882,10 @@
       state.clipStartAudioTime = engine.audioCtx.currentTime + 0.04;
       state.elapsedOffsetSeconds = initialStep * initialStepSeconds;
 
-      const resumePromise = engine.audioCtx.state === 'suspended' && typeof engine.audioCtx.resume === 'function'
+      claimPlaybackSession(engine);
+      // iOS reports "interrupted" instead of "suspended" after a phone call or after the page was hidden.
+      const contextStopped = engine.audioCtx.state === 'suspended' || engine.audioCtx.state === 'interrupted';
+      const resumePromise = contextStopped && typeof engine.audioCtx.resume === 'function'
         ? engine.audioCtx.resume()
         : Promise.resolve();
       const workletPromise = songUsesWorklet(songDef)
