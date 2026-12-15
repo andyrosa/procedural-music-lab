@@ -4,12 +4,11 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
-const vm = require('vm');
+const { createSongLoader, listSongs } = require('./song-loader');
 const { spawn } = require('child_process');
 
 const MUSIC_LAB_DIR = __dirname;
 const DEFAULT_SONGS_DIR = path.join(MUSIC_LAB_DIR, 'songs');
-const CATALOG_FILE_NAME = 'catalog.js';
 // A song's render time grows with its length and with the number of parallel renders, so a fixed
 // timeout failed the longest song: still-cold-outside took 48 s alone and over 120 s among 6
 // parallel renders (2026-12-07). The timeout is a fixed allowance for browser startup plus a
@@ -79,57 +78,15 @@ function findBrowserPath(explicitPath) {
 }
 
 function loadSongsAndHashes(songsDir, songFiles) {
-  const sandbox = {
-    window: {},
-    Math: Math,
-    Float32Array: Float32Array,
-    Float64Array: Float64Array,
-    Map: Map,
-    Promise: Promise,
-    Number: Number,
-    Object: Object,
-    Array: Array,
-    String: String,
-    Boolean: Boolean,
-    Error: Error,
-    setTimeout: setTimeout,
-    clearTimeout: clearTimeout,
-    setInterval: setInterval,
-    clearInterval: clearInterval,
-  };
-  sandbox.window = sandbox;
-  sandbox.globalThis = sandbox;
-  const context = vm.createContext(sandbox);
-
-  const engineSource = fs.readFileSync(path.join(MUSIC_LAB_DIR, 'audio-engine.js'), 'utf8');
-  vm.runInContext(engineSource, context, { filename: 'audio-engine.js' });
-  const workletSource = fs.readFileSync(path.join(MUSIC_LAB_DIR, 'dsp-worklet.js'), 'utf8');
-  vm.runInContext(workletSource, context, { filename: 'dsp-worklet.js' });
-  const instrumentsDir = path.join(MUSIC_LAB_DIR, 'instruments');
-  if (fs.existsSync(instrumentsDir)) {
-    const instFiles = fs.readdirSync(instrumentsDir).filter(function (name) { return name.endsWith('.js'); }).sort();
-    for (let instIdx = 0; instIdx < instFiles.length; instIdx++) {
-      const instFile = instFiles[instIdx];
-      const instSource = fs.readFileSync(path.join(instrumentsDir, instFile), 'utf8');
-      vm.runInContext(instSource, context, { filename: 'instruments/' + instFile });
-    }
-  }
-
+  const { engine, load } = createSongLoader();
   const fileBySongId = Object.create(null);
-  for (let fileIndex = 0; fileIndex < songFiles.length; fileIndex++) {
-    const fileName = songFiles[fileIndex];
-    const beforeCount = sandbox.AudioEngine.SONGS.length;
-    const songSource = fs.readFileSync(path.join(songsDir, fileName), 'utf8');
-    vm.runInContext(songSource, context, { filename: fileName });
-    if (sandbox.AudioEngine.SONGS.length !== beforeCount + 1) {
-      throw new Error('Expected ' + fileName + ' to register exactly one song.');
-    }
-    const registered = sandbox.AudioEngine.SONGS[beforeCount];
-    fileBySongId[registered.id] = fileName;
+  for (const fileName of songFiles) {
+    const song = load(path.join(songsDir, fileName));
+    fileBySongId[song.id] = fileName;
   }
 
-  return sandbox.AudioEngine.SONGS.map(function (song, songIndex) {
-    const expected = sandbox.AudioEngine.computeSongMetricsHashes(songIndex);
+  return engine.SONGS.map(function (song, songIndex) {
+    const expected = engine.computeSongMetricsHashes(songIndex);
     const cached = song.metrics;
     if (!Number.isFinite(song.loopDurationSeconds) || song.loopDurationSeconds <= 0) {
       throw new Error('Song ' + song.id + ' has no positive loopDurationSeconds, so its measurement timeout cannot be computed.');
@@ -414,9 +371,7 @@ async function main() {
   if (!fs.existsSync(options.songsDir)) {
     throw new Error('Songs directory not found: ' + options.songsDir);
   }
-  const songFiles = fs.readdirSync(options.songsDir).filter(function (fileName) {
-    return fileName.endsWith('.js') && fileName !== CATALOG_FILE_NAME;
-  }).sort();
+  const songFiles = listSongs(options.songsDir);
 
   const entries = loadSongsAndHashes(options.songsDir, songFiles);
   const selected = options.songId

@@ -18,6 +18,21 @@
     bus: 'delay', pan: -.095, busGain: .9, defaultGain: .31,
   });
 
+  // A cleaner, less bass-heavy voicing leaves room for simultaneous
+  // strings and for the bass instrument under a strummed chord.
+  rootScope.AudioEngine.registerPreset('electric-rhythm', {
+    description: 'Clean electric rhythm guitar with a low-mid cut and a rolled-off cabinet response.',
+    ...guitar,
+    source: { ...guitar.source, pluckPos: .26 },
+    chain: [
+      pickupShelf,
+      { type: 'filter', filterType: 'highpass', freq: 95, qFactor: -2 },
+      { type: 'filter', filterType: 'peaking', freq: 320, qFactor: .8, gainDb: -3 },
+      { type: 'filter', filterType: 'lowpass', freq: 4600, qFactor: -2 },
+    ],
+    bus: 'wet', pan: .22, busGain: .55, defaultGain: .23,
+  });
+
   rootScope.AudioEngine.registerPreset('electric-lead', {
     description: 'Two-polarization steel-string waveguide with a pick pulse, dispersive magnetic pickup, overdriven amplifier and filtered cabinet.',
     ...guitar,

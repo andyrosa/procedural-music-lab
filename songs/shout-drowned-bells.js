@@ -463,7 +463,7 @@
     title: 'Shout (Drowned Bells)',
     keyLabel: 'G minor',
     description: 'A piano calls across the water. Bronze bells, broken beats and a climbing guitar answer.',
-    metrics: { engineHash: 'c0866413', songHash: '78c46104', integratedLufs: -14.1, maxMomentaryLufs: -9.8, spectrum: [51, 71, 77, 93, 100, 100, 96, 92, 88, 81, 78, 73, 80, 73, 69, 73, 69, 59, 64, 56, 49, 47, 39, 36, 34, 34, 32, 26, 17, 0, 0] },
+    metrics: { engineHash: '058b15b8', songHash: '78c46104', integratedLufs: -14.1, maxMomentaryLufs: -9.8, spectrum: [51, 71, 77, 93, 100, 100, 96, 92, 88, 81, 78, 73, 80, 73, 69, 73, 69, 59, 64, 56, 49, 47, 39, 36, 34, 34, 32, 26, 17, 0, 0] },
     reverbSend: .48,
     delaySend: .29,
     instruments,

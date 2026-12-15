@@ -261,28 +261,41 @@ function defineDspWorkletProcessors() {
     };
   }
 
-  class BankModalPianoProcessor extends AudioWorkletProcessor {
-    constructor() {
+  // Static patches keep a polyphonic processor. Per-note effects need an
+  // isolated voice, supplied at construction so offline rendering never
+  // races a noteOn message. Let the model decide when its tail is silent.
+  class InstrumentProcessor extends AudioWorkletProcessor {
+    constructor(options) {
       super();
       this.pendingEvents = [];
       this.activeVoices = [];
       this.eventCounter = 1;
-      this.port.onmessage = (msgEvent) => {
-        const payload = msgEvent.data;
-        if (!payload) {
-          return;
-        }
-        if (payload.type === 'noteOn') {
-          this.pendingEvents.push(payload);
-        } else if (payload.type === 'reset') {
-          this.pendingEvents.length = 0;
-          this.activeVoices.length = 0;
-        } else if (payload.type === 'sync') {
+      const note = options?.processorOptions?.note;
+      this.singleNote = Boolean(note);
+      if (note) this.enqueue(note);
+      this.port.onmessage = ({ data }) => {
+        if (data.type === 'noteOn') {
+          this.enqueue(data);
+        } else if (data.type === 'reset') {
+          this.pendingEvents.length = this.activeVoices.length = 0;
+        } else if (data.type === 'sync') {
           this.port.postMessage({ type: 'synced' });
         }
       };
     }
 
+    enqueue(event) {
+      this.pendingEvents.push(event);
+    }
+
+    keepAlive() {
+      if (!this.singleNote || this.pendingEvents.length || this.activeVoices.length) return true;
+      this.port.postMessage({ type: 'ended' });
+      return false;
+    }
+  }
+
+  class BankModalPianoProcessor extends InstrumentProcessor {
     spawnVoice(evt) {
       if (this.activeVoices.length >= PIANO_MAX_VOICES) {
         this.activeVoices.shift();
@@ -503,7 +516,7 @@ function defineDspWorkletProcessors() {
         this.activeVoices.length = writeVoice;
       }
 
-      return true;
+      return this.keepAlive();
     }
   }
 
@@ -620,28 +633,7 @@ function defineDspWorkletProcessors() {
     };
   }
 
-  class WaveguideAcousticGuitarProcessor extends AudioWorkletProcessor {
-    constructor() {
-      super();
-      this.pendingEvents = [];
-      this.activeVoices = [];
-      this.eventCounter = 1;
-      this.port.onmessage = (msgEvent) => {
-        const payload = msgEvent.data;
-        if (!payload) {
-          return;
-        }
-        if (payload.type === 'noteOn') {
-          this.pendingEvents.push(payload);
-        } else if (payload.type === 'reset') {
-          this.pendingEvents.length = 0;
-          this.activeVoices.length = 0;
-        } else if (payload.type === 'sync') {
-          this.port.postMessage({ type: 'synced' });
-        }
-      };
-    }
-
+  class WaveguideAcousticGuitarProcessor extends InstrumentProcessor {
     spawnVoice(evt) {
       if (this.activeVoices.length >= GUITAR_MAX_VOICES) {
         this.activeVoices.shift();
@@ -749,7 +741,7 @@ function defineDspWorkletProcessors() {
         this.activeVoices.length = writeVoice;
       }
 
-      return true;
+      return this.keepAlive();
     }
   }
 
@@ -928,28 +920,7 @@ function defineDspWorkletProcessors() {
     };
   }
 
-  class WaveguideElectricBassProcessor extends AudioWorkletProcessor {
-    constructor() {
-      super();
-      this.pendingEvents = [];
-      this.activeVoices = [];
-      this.eventCounter = 1;
-      this.port.onmessage = (msgEvent) => {
-        const payload = msgEvent.data;
-        if (!payload) {
-          return;
-        }
-        if (payload.type === 'noteOn') {
-          this.pendingEvents.push(payload);
-        } else if (payload.type === 'reset') {
-          this.pendingEvents.length = 0;
-          this.activeVoices.length = 0;
-        } else if (payload.type === 'sync') {
-          this.port.postMessage({ type: 'synced' });
-        }
-      };
-    }
-
+  class WaveguideElectricBassProcessor extends InstrumentProcessor {
     spawnVoice(evt) {
       if (this.activeVoices.length >= BASS_MAX_VOICES) {
         this.activeVoices.shift();
@@ -1064,7 +1035,7 @@ function defineDspWorkletProcessors() {
         this.activeVoices.length = writeVoice;
       }
 
-      return true;
+      return this.keepAlive();
     }
   }
 
@@ -1246,48 +1217,41 @@ function defineDspWorkletProcessors() {
     }
   }
 
-  class ElectricLeadProcessor extends AudioWorkletProcessor {
-    constructor() {
-      super();
-      this.pending = [];
-      this.voices = [];
-      this.port.onmessage = ({ data }) => {
-        if (data.type === 'noteOn') {
-          const voice = new LeadVoice(data);
-          let i = this.pending.length;
-          while (i && this.pending[i - 1].start > voice.start) i--;
-          this.pending.splice(i, 0, voice);
-        } else if (data.type === 'reset') {
-          this.voices.length = this.pending.length = 0;
-        } else if (data.type === 'sync') {
-          this.port.postMessage({ type: 'synced' });
-        }
-      };
+  class ElectricLeadProcessor extends InstrumentProcessor {
+    enqueue(event) {
+      const voice = new LeadVoice(event);
+      let i = this.pendingEvents.length;
+      while (i && this.pendingEvents[i - 1].start > voice.start) i--;
+      this.pendingEvents.splice(i, 0, voice);
     }
 
     process(inputs, outputs) {
       const [left, right] = outputs[0];
-      if (!left || (!this.voices.length && (!this.pending.length || this.pending[0].start >= currentFrame + left.length))) return true;
+      if (!left) return this.keepAlive();
+      const next = this.pendingEvents[0];
+      if (!this.activeVoices.length && (!next || next.start >= currentFrame + left.length)) {
+        return this.keepAlive();
+      }
       for (let i = 0; i < left.length; i++) {
         const frame = currentFrame + i;
-        while (this.pending.length && this.pending[0].start <= frame) {
-          if (this.voices.length >= 12) this.voices.shift();
-          this.voices.push(this.pending.shift());
+        while (this.pendingEvents.length && this.pendingEvents[0].start <= frame) {
+          if (this.activeVoices.length >= 12) this.activeVoices.shift();
+          this.activeVoices.push(this.pendingEvents.shift());
         }
         let mix = 0;
         let active = 0;
-        for (let j = 0; j < this.voices.length; j++) {
-          const voice = this.voices[j];
+        for (let j = 0; j < this.activeVoices.length; j++) {
+          const voice = this.activeVoices[j];
           if (frame < voice.end) {
-            this.voices[active++] = voice;
+            this.activeVoices[active++] = voice;
             mix += voice.tick(frame);
           }
         }
-        this.voices.length = active;
+        this.activeVoices.length = active;
         left[i] = mix;
         if (right) right[i] = mix;
       }
-      return true;
+      return this.keepAlive();
     }
   }
 

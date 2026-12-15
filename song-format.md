@@ -46,7 +46,7 @@ Each entry under `instruments.<name>` defines a synthesizer patch.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `preset` | string | Optional name of a reusable preset registered in `instruments/<preset>.js` via `AudioEngine.registerPreset` (such as `bank-concert-piano` in [bank-concert-piano.js](instruments/bank-concert-piano.js)). Any sibling fields override the cloned preset (nested `source` fields merge shallowly). |
+| `preset` | string | Optional name registered by a script in [instruments/](instruments/) via `AudioEngine.registerPreset`. Sibling fields override the cloned preset. Nested `source` fields merge shallowly. An override of `chain` replaces the entire chain. |
 | `description` | string | Optional description of the instrument synthesis model shown with its paper citation in the UI. |
 | `sourcePaperUrl` | string | Optional HTTP/HTTPS URL to the source paper for the instrument model. |
 | `sourcePaperLabel` | string | Optional display text for `sourcePaperUrl` (defaults to the URL). |
@@ -61,6 +61,33 @@ Each entry under `instruments.<name>` defines a synthesizer patch.
 | `busGain` | number | Optional post-chain gain multiplier for the instrument. |
 | `defaultGain` | number | Fallback event velocity when an event omits `vel` (default `0.2`). |
 | `defaultDurSec` | number | Fallback note duration in seconds when an event omits `dur` and `durSec`. |
+
+### Built-in Presets
+
+Use `Object.keys(AudioEngine.PRESETS)` to list loaded names. Use `AudioEngine.getPreset(name)` to edit a copy.
+
+| Preset | Sound |
+| --- | --- |
+| `bank-concert-piano` | Modal grand piano with a shared soundboard |
+| `acoustic-guitar` | Plucked acoustic strings with body resonance |
+| `electric-lead-direct` | Clean electric pickup with a high shelf |
+| `electric-lead` | Overdriven electric lead with amp and cabinet filters |
+| `electric-rhythm` | Clean, right-panned electric guitar voiced for strummed chords |
+| `electric-bass` | Electric bass with finger, pick or slap excitation |
+
+The [rock kit](instruments/rock-drum-kit.js) supplies 12 parts in left-to-right order. Each call to `getRockDrumKit()` returns fresh preset references. Spread them into the song, then override individual parts as needed.
+
+```javascript
+instruments: {
+  ...AudioEngine.getRockDrumKit(),
+  kick: { preset: 'rock-kick', busGain: 0.8 },
+  rideEdge: { preset: 'rock-ride-edge' }, // optional extra articulation
+  rhythm: { preset: 'electric-rhythm' },
+  bass: { preset: 'electric-bass', source: { style: 'pick' } },
+},
+```
+
+The kit provides these instrument names for the `inst` field in a pattern. Use `hihatClosed`, `hihatOpen`, `crash`, `highTom`, `snare`, `snareRim`, `kick`, `midTom`, `cowbell`, `floorTom`, `ride` and `rideBell`. To use a single part, prefix its lowercase, hyphenated name with `rock-`, as in `rock-hihat-closed` or `rock-floor-tom`.
 
 ### Source Types
 
@@ -84,10 +111,25 @@ Transposition from the live `Pitch` slider applies to instruments whose source i
 
 ### Chain Stages
 
-Each object in `chain` has one of two types:
+Each object in `chain` defines a filter or a waveshaper.
 
-- Filter stage: `{ type: 'filter', filterType, freq, freqEnd, qFactor, gainDb }`. When `freqEnd` is positive, the cutoff ramps exponentially from `freq` to `freqEnd` over the note's duration plus release tail.
-- Waveshaper stage: `{ type: 'shaper', curve, drive }`. `curve` selects `softClip` or `overdrive` (default `overdrive`).
+- A filter uses `{ type: 'filter', filterType, freq, freqEnd, qFactor, gainDb }`. Use `freq` in Hz or `freqMult` as a positive multiple of the note's starting frequency. An optional `freqEnd` in Hz or `freqEndMult` sets the target of an exponential sweep over the duration plus `env.release` (default 0.04 seconds).
+- A waveshaper uses `{ type: 'shaper', curve, drive }`. Supply a numeric `drive` and choose `softClip` or `overdrive` (default).
+
+For example, this filter sweeps from 2,640 Hz to 880 Hz on A4 and from 1,320 Hz to 440 Hz on A3.
+
+```javascript
+chain: [{ type: 'filter', filterType: 'lowpass', freqMult: 6, freqEndMult: 2 }],
+```
+
+Each endpoint can use either unit. A multiplier takes precedence over the corresponding Hz value. Both multipliers use the initial pitch after live transposition, so later bends and vibrato leave the cutoff trajectory unchanged. Relative frequencies are capped at half the sample rate. Each chord tone gets its own filter.
+
+### Synthesis Pitfalls
+
+- **Register.** A fixed 900 Hz lowpass passes the fundamental of A4 (440 Hz) but attenuates A6 (1,760 Hz). Use `freqMult` to retain a similar number of harmonics across registers. Check the bass, middle and treble separately. High partials above half the sample rate cannot be reproduced, and a dense harmonic series can muddy low chords.
+- **Gain.** The overdrive curve already uses `OVERDRIVE_DRIVE = 4.6`. Stage `drive` boosts the signal before the nonlinear curve, while `busGain` trims it afterward. Lower `drive` to reduce distortion. Lower `busGain` to keep the tone and leave room in the mix. The lead preset pairs `drive: 7.5` with `busGain: 0.074`.
+- **Chords.** Fixed effects share a bus, so a shaper can distort several strings together. A sweep or pitch-relative cutoff runs the entire chain separately for each note. On worklet instruments those effects precede the shared body or soundboard, gain and pan. This costs more CPU and can change chord distortion.
+- **Warnings.** `node check-songs.js` checks nominal pitch, including chord tones, grace notes and bend targets in the arrangement. It skips lowpass warnings for moving and relative cutoffs. It flags overdrive when `4.6 × abs(drive × busGain) > 3`, assuming a default `busGain` of 1. This is a screening rule. Actual peaks depend on the signal, chord density and effects, so audition loud passages and check measured levels.
 
 ### Layer Options
 
@@ -200,4 +242,5 @@ Object `{ bars, tracks }` where `tracks` is an array of nested `grid`, `notes`, 
 
 1. Save the file as `songs/<id>.js` (in this repository or in a parent repository's `songs/` folder).
 2. Add `'<id>.js'` to `window.MUSIC_LAB_CATALOG` in `songs/catalog.js`.
-3. Run `node update-metrics.js --detach --song <id>` (add `--songs-dir <path>` when measuring songs outside this repository) to populate the cached `metrics` field in the background without blocking the user. Agent note: the user never wants to wait for `update-metrics.js`; always run it off the main thread.
+3. Run `node check-songs.js` and review any warnings before rendering.
+4. Run `node update-metrics.js --detach --song <id>` to populate the cached `metrics` field in the background. Both commands accept `--songs-dir <path>` for songs outside this repository. Agent note: the user never wants to wait for `update-metrics.js`; always run it off the main thread.

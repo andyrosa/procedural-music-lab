@@ -583,7 +583,11 @@
     };
   }
 
-  function applyFilterChain(audioCtx, inputNode, chainSpecs, startTime, releaseEnd, nodesToDisconnect) {
+  function hasRelativeCutoff(stage) {
+    return stage.freqMult !== undefined || stage.freqEndMult !== undefined;
+  }
+
+  function applyFilterChain(audioCtx, inputNode, chainSpecs, startTime, releaseEnd, nodesToDisconnect, noteHz) {
     let currentNode = inputNode;
     if (!chainSpecs || chainSpecs.length === 0) {
       return currentNode;
@@ -603,9 +607,12 @@
       } else if (spec.type === 'filter') {
         const filterNode = audioCtx.createBiquadFilter();
         filterNode.type = spec.filterType;
-        filterNode.frequency.setValueAtTime(spec.freq, startTime);
-        if (spec.freqEnd && spec.freqEnd > 0) {
-          filterNode.frequency.exponentialRampToValueAtTime(spec.freqEnd, releaseEnd);
+        const nyquist = audioCtx.sampleRate / 2;
+        const startHz = spec.freqMult !== undefined ? Math.min(nyquist, spec.freqMult * noteHz) : spec.freq;
+        const endHz = spec.freqEndMult !== undefined ? Math.min(nyquist, spec.freqEndMult * noteHz) : spec.freqEnd;
+        filterNode.frequency.setValueAtTime(startHz, startTime);
+        if (endHz > 0) {
+          filterNode.frequency.exponentialRampToValueAtTime(endHz, releaseEnd);
         }
         if (spec.qFactor !== undefined) {
           filterNode.Q.value = spec.qFactor;
@@ -642,7 +649,25 @@
     const compiled = Object.create(null);
     const instrumentMuteGains = Object.create(null);
     const sharedNodesToDispose = [];
+    const noteWorklets = new Map();
     const instrumentNames = Object.keys(instruments);
+
+    function createWorklet(processor, note) {
+      return new rootScope.AudioWorkletNode(audioCtx, processor, {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+        processorOptions: { note },
+      });
+    }
+
+    function releaseWorklet(node) {
+      const nodes = noteWorklets.get(node);
+      if (!nodes) return;
+      node.port.close();
+      for (const item of nodes) item.disconnect();
+      noteWorklets.delete(node);
+    }
 
     for (let nameIndex = 0; nameIndex < instrumentNames.length; nameIndex++) {
       const instName = instrumentNames[nameIndex];
@@ -658,8 +683,10 @@
         ? createPeriodicFromHarmonics(audioCtx, rawPatch.source.harmonics)
         : null;
       const hasDynamicChain = compiledChain.some(function (stage) {
-        return stage.type === 'filter' && stage.freqEnd && stage.freqEnd > 0;
+        return stage.type === 'filter' && (stage.freqEnd > 0 || hasRelativeCutoff(stage));
       });
+      const sourceSpec = rawPatch.source || {};
+      const workletProcessorName = WORKLET_PROCESSOR_BY_TYPE[sourceSpec.type] || null;
       const targetBus = buses[rawPatch.bus] || buses.wet;
       const muteGain = audioCtx.createGain();
       muteGain.gain.value = 1.0;
@@ -674,12 +701,15 @@
       let sharedBus = null;
       let sharedPanner = null;
       let postChainBus = destBus;
-      if (!hasDynamicChain) {
-        if (compiledChain.length > 0 || Math.abs(panValue) > 0.01 || rawPatch.busGain !== undefined) {
+      if (!hasDynamicChain || workletProcessorName) {
+        // Dynamic worklet voices feed the shared body, gain and pan after
+        // their individual effects. Never run the chain a second time.
+        const busChain = hasDynamicChain ? [] : compiledChain;
+        if (busChain.length > 0 || Math.abs(panValue) > 0.01 || rawPatch.busGain !== undefined) {
           const entryNode = audioCtx.createGain();
           entryNode.gain.value = 1.0;
           sharedNodesToDispose.push(entryNode);
-          let tailNode = applyFilterChain(audioCtx, entryNode, compiledChain, 0, 0, sharedNodesToDispose);
+          let tailNode = applyFilterChain(audioCtx, entryNode, busChain, 0, 0, sharedNodesToDispose);
           if (rawPatch.busGain !== undefined) {
             const outGainNode = audioCtx.createGain();
             outGainNode.gain.value = rawPatch.busGain;
@@ -709,21 +739,14 @@
         postChainBus = sharedPanner;
       }
 
-      const sourceSpec = rawPatch.source || {};
       const needsSumBus = Boolean(rawPatch.layer || sourceSpec.bodyWave);
       const needsMainMix = Boolean(sourceSpec.mainMix !== undefined && sourceSpec.mainMix !== 1.0);
-      const workletProcessorName = WORKLET_PROCESSOR_BY_TYPE[sourceSpec.type] || null;
-      let workletNode = null;
+      let workletInput = null;
       if (workletProcessorName) {
         if (typeof rootScope.AudioWorkletNode !== 'function') {
           throw new Error('AudioWorkletNode is unavailable in this browser.');
         }
-        workletNode = new rootScope.AudioWorkletNode(audioCtx, workletProcessorName, {
-          numberOfInputs: 0,
-          numberOfOutputs: 1,
-          outputChannelCount: [2],
-        });
-        const workletTarget = sharedBus || postChainBus;
+        workletInput = hasDynamicChain ? audioCtx.createGain() : createWorklet(workletProcessorName);
         if (sourceSpec.type === 'bankPiano') {
           if (!engine.soundboardImpulse) {
             engine.soundboardImpulse = createSoundboardImpulseBuffer(audioCtx);
@@ -734,12 +757,12 @@
           soundboardWet.gain.value = sourceSpec.soundboardMix !== undefined ? sourceSpec.soundboardMix : 0.65;
           const soundboardDry = audioCtx.createGain();
           soundboardDry.gain.value = 1.0 - soundboardWet.gain.value * 0.45;
-          workletNode.connect(soundboardDry);
-          soundboardDry.connect(workletTarget);
-          workletNode.connect(soundboardConvolver);
+          workletInput.connect(soundboardDry);
+          soundboardDry.connect(sharedBus);
+          workletInput.connect(soundboardConvolver);
           soundboardConvolver.connect(soundboardWet);
-          soundboardWet.connect(workletTarget);
-          sharedNodesToDispose.push(workletNode, soundboardDry, soundboardConvolver, soundboardWet);
+          soundboardWet.connect(sharedBus);
+          sharedNodesToDispose.push(workletInput, soundboardDry, soundboardConvolver, soundboardWet);
         } else if (sourceSpec.type === 'acousticGuitar') {
           if (!engine.guitarBodyImpulse) {
             engine.guitarBodyImpulse = createGuitarBodyImpulseBuffer(audioCtx);
@@ -750,15 +773,15 @@
           bodyWet.gain.value = sourceSpec.bodyMix !== undefined ? sourceSpec.bodyMix : 0.72;
           const bodyDry = audioCtx.createGain();
           bodyDry.gain.value = 1.0 - bodyWet.gain.value * 0.45;
-          workletNode.connect(bodyDry);
-          bodyDry.connect(workletTarget);
-          workletNode.connect(bodyConvolver);
+          workletInput.connect(bodyDry);
+          bodyDry.connect(sharedBus);
+          workletInput.connect(bodyConvolver);
           bodyConvolver.connect(bodyWet);
-          bodyWet.connect(workletTarget);
-          sharedNodesToDispose.push(workletNode, bodyDry, bodyConvolver, bodyWet);
+          bodyWet.connect(sharedBus);
+          sharedNodesToDispose.push(workletInput, bodyDry, bodyConvolver, bodyWet);
         } else {
-          workletNode.connect(workletTarget);
-          sharedNodesToDispose.push(workletNode);
+          workletInput.connect(sharedBus);
+          sharedNodesToDispose.push(workletInput);
         }
       }
 
@@ -772,7 +795,9 @@
         postChainBus: postChainBus,
         needsSumBus: needsSumBus,
         needsMainMix: needsMainMix,
-        workletNode: workletNode,
+        workletProcessorName,
+        workletInput,
+        workletNode: hasDynamicChain ? null : workletInput,
       });
     }
 
@@ -780,10 +805,12 @@
       const sourceSpec = patch.source;
       const envSpec = patch.env || {};
       const safeDur = Math.max(0.04, durationSeconds);
-      if (patch.workletNode) {
+      const releaseTail = envSpec.release !== undefined ? envSpec.release : 0.04;
+      const releaseEnd = startTime + safeDur + releaseTail;
+      if (patch.workletInput) {
         const startSample = Math.max(0, Math.round(startTime * audioCtx.sampleRate));
         const releaseSample = Math.max(startSample + 64, Math.round((startTime + safeDur) * audioCtx.sampleRate));
-        patch.workletNode.port.postMessage({
+        const note = {
           type: 'noteOn',
           midiNote: midiNote !== null && midiNote !== undefined ? midiNote : 60,
           velocity: gainLevel,
@@ -793,11 +820,21 @@
           pickupPos: sourceSpec.pickupPos,
           bendTo: bendToMidi, bendSec: bendSeconds,
           vibratoCents,
-        });
+        };
+        if (patch.workletNode) {
+          patch.workletNode.port.postMessage(note);
+        } else {
+          const voice = createWorklet(patch.workletProcessorName, note);
+          const nodes = [voice];
+          noteWorklets.set(voice, nodes);
+          voice.port.onmessage = ({ data }) => {
+            if (data.type === 'ended') releaseWorklet(voice);
+          };
+          const output = applyFilterChain(audioCtx, voice, patch.compiledChain, startTime, releaseEnd, nodes, midiToHz(note.midiNote));
+          output.connect(patch.workletInput);
+        }
         return;
       }
-      const releaseTail = envSpec.release !== undefined ? envSpec.release : 0.04;
-      const releaseEnd = startTime + safeDur + releaseTail;
       const nodesToDisconnect = [];
       const stoppableSources = [];
 
@@ -1015,7 +1052,7 @@
 
       if (sumBus !== null) {
         let midNode = (patch.hasDynamicChain || needsPerNoteChain)
-          ? applyFilterChain(audioCtx, sumBus, patch.compiledChain, startTime, releaseEnd, nodesToDisconnect)
+          ? applyFilterChain(audioCtx, sumBus, patch.compiledChain, startTime, releaseEnd, nodesToDisconnect, fromHz)
           : sumBus;
         if (needsPerNoteChain && patch.busGain !== undefined) {
           const noteBusGain = audioCtx.createGain();
@@ -1172,6 +1209,10 @@
     }
 
     function dispose() {
+      for (const voice of noteWorklets.keys()) {
+        voice.port.postMessage({ type: 'reset' });
+        releaseWorklet(voice);
+      }
       for (let nameIndex = 0; nameIndex < instrumentNames.length; nameIndex++) {
         const instPatch = compiled[instrumentNames[nameIndex]];
         if (instPatch && instPatch.workletNode && instPatch.workletNode.port) {
@@ -1399,6 +1440,19 @@
   }
 
   function compileSong(songDef) {
+    for (const [name, patch] of Object.entries(songDef.instruments)) {
+      for (const stage of patch.chain || []) {
+        if (stage.type !== 'filter') continue;
+        for (const key of ['freqMult', 'freqEndMult']) {
+          if (stage[key] !== undefined && (!Number.isFinite(stage[key]) || stage[key] <= 0)) {
+            throw new Error(name + ': ' + key + ' must be a positive number.');
+          }
+        }
+        if (stage.freqEndMult !== undefined && stage.freqMult === undefined && !(stage.freq > 0)) {
+          throw new Error(name + ': freqEndMult requires a positive freq or freqMult.');
+        }
+      }
+    }
     const score = songDef.score;
     let totalBars = 0;
     for (let secIndex = 0; secIndex < score.sections.length; secIndex++) {
@@ -2768,6 +2822,7 @@
       createAudioEngine.toString(),
       buildSongBuses.toString(),
       createSongRuntime.toString(),
+      hasRelativeCutoff.toString(),
       applyFilterChain.toString(),
       getKarplusBuffer.toString(),
       getModalBuffer.toString(),
@@ -2907,6 +2962,59 @@
       bars.push(barRecord);
     }
     return bars;
+  }
+
+  // Use the same arrangement as sheet music, including chord tones,
+  // pattern repeats and fromBar/toBar windows. No audio context is needed.
+  function lintSong(songIndexOrId) {
+    const compiled = REGISTERED_SONGS[resolveSongIndex(songIndexOrId)];
+    const { instruments, score } = compiled.def;
+    const issues = new Set();
+    const highest = new Map();
+    for (const section of score.sections) {
+      for (const track of section.tracks) {
+        const pattern = typeof track === 'string' ? track : track.pattern;
+        if (!compiled.indexedPatterns[pattern]) {
+          issues.add(section.name + ': unknown pattern ' + pattern);
+        }
+      }
+    }
+    for (const bar of collectSongSheetBars(compiled)) {
+      for (const [name, notes] of Object.entries(bar.byInstrument)) {
+        if (!Object.hasOwn(instruments, name)) {
+          issues.add('Unknown instrument ' + name);
+          continue;
+        }
+        const source = instruments[name].source || {};
+        if (source.type === 'metal' || source.type === 'noise' || source.startHz !== undefined || name === 'rim') continue;
+        for (const note of notes) {
+          for (const pitch of [note.midi, note.grace, note.bendTo]) {
+            if (Number.isFinite(pitch) && pitch > (highest.get(name) ?? -Infinity)) highest.set(name, pitch);
+          }
+        }
+      }
+    }
+    for (const [name, patch] of Object.entries(instruments)) {
+      const top = highest.get(name);
+      for (const stage of patch.chain || []) {
+        if (stage.type === 'filter' && stage.filterType === 'lowpass' &&
+            !hasRelativeCutoff(stage) && !(stage.freqEnd > 0) &&
+            top !== undefined && stage.freq < midiToHz(top)) {
+          issues.add(name + ': fixed lowpass ' + stage.freq + ' Hz is below MIDI ' + top +
+            ' (' + midiToHz(top).toFixed(1) + ' Hz). Consider freqMult.');
+        }
+        if (stage.type === 'shaper' && stage.curve !== 'softClip') {
+          // Screening heuristic for aggressive gain staging, not a peak prediction.
+          const gain = patch.busGain ?? 1;
+          if (!Number.isFinite(stage.drive) || !Number.isFinite(gain)) {
+            issues.add(name + ': overdrive requires a finite drive and busGain.');
+          } else if (OVERDRIVE_DRIVE * Math.abs(stage.drive * gain) > 3) {
+            issues.add(name + ': high overdrive (drive ' + stage.drive + ', busGain ' + gain + '). Check output level.');
+          }
+        }
+      }
+    }
+    return Array.from(issues);
   }
 
   function formatPanTag(panValue) {
@@ -3489,6 +3597,9 @@
   // stages as a preset without creating another player or a song bus.
   function connectStaticEffects(input, stages) {
     const compiled = stages.map(function (stage) {
+      if (hasRelativeCutoff(stage)) {
+        throw new Error('Pitch-relative filters require a note and cannot be used in connectStaticEffects.');
+      }
       if (stage.type !== 'shaper') return stage;
       const curveData = stage.curve === 'softClip'
         ? createCurve(SOFT_CLIP_DRIVE, 0, true)
@@ -3509,6 +3620,7 @@
     setSongPlayPercent: setSongPlayPercent,
     applyCatalogPlayPercents: applyCatalogPlayPercents,
     getSongById: getSongById,
+    lintSong: lintSong,
     pickRandomSong: pickRandomSong,
     computeSongMetricsHashes: computeSongMetricsHashes,
     measureSongLevels: measureSongLevels,

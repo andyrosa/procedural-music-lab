@@ -72,9 +72,10 @@ git config hook.song-metrics.command "node update-metrics.js --check"
 
 See [song-format.md](song-format.md) for the declarative song schema, `catalog.js` manifest format, instrument patch types, pattern notation (`grid`, `notes`, `events`, and `tracks`), and steps for adding a track.
 
-## TODO
+## Checking Songs and Presets
 
-- Add pitch-relative filter cutoffs (`freqMult` and `freqEndMult` relative to each note's frequency) to `applyFilterChain` in [audio-engine.js](audio-engine.js) so one acoustic patch tracks naturally across all 88 keys.
-- Ship a verified instrument preset library (`presets.js` or `AudioEngine.PRESETS`) containing vetted patches for concert piano, lead guitar, rhythm guitar, bass, and the 12-piece left-to-right drum kit.
-- Add a static song linter (`check-songs.js`) that flags fixed lowpass cutoffs below a track's highest played note, excessive `overdrive` + `busGain` combinations, and misaligned barlines before rendering audio.
-- Document known synthesis pitfalls (such as `OVERDRIVE_DRIVE = 4.6` gain scaling and register-dependent filter/harmonic voicing) in [song-format.md](song-format.md).
+Run `node check-songs.js` before rendering. Use `--songs-dir <path>` for another collection. The checker loads trusted JavaScript song files and presets, skips `catalog.js`, and needs no browser. It exits with status 1 if it finds problems, including misaligned barlines, missing patterns or instruments, fixed lowpass filters below the highest played note, or high overdrive gain.
+
+See the [preset library](song-format.md#built-in-presets) for the piano, guitars, bass and 12-piece stereo drum kit. The [synthesis notes](song-format.md#synthesis-pitfalls) explain how to interpret warnings and use pitch-relative filters.
+
+Run `node --test tests/songs.test.js` for the compiler, preset and linter tests. Specify the file because Node's default test discovery also picks up the browser songs named `*-smoke-test.js`. With the local server running, open [the offline audio tests](http://127.0.0.1:8000/tests/audio.html) in Chrome to check preset output, filter sweeps and gain routing.
