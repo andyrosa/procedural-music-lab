@@ -20,20 +20,22 @@ python -m http.server 8000
 ```
 
 Open `http://127.0.0.1:8000/` in a browser and click `Play All` or any row's `Loop` button.
-By default the page loads `songs/catalog.js` next to `index.html` (the four built-in instrument smoke tests: `Bank Concert Piano Smoke Test`, `Acoustic Guitar Smoke Test`, `Electric Bass Smoke Test`, and `Rock Drum Kit Smoke Test`) and displays `BPM`, `Length`, `KB`, `LUFS-I`, `LUFS-M`, and `1/3-Oct` columns.
+By default the page loads `songs/catalog.js` next to `index.html` and displays `BPM`, `Length`, `KB`, `LUFS-I`, `LUFS-M`, and `1/3-Oct` columns. The built-in instrument tests cover concert piano, acoustic guitar, electric guitar, electric bass and rock drums. In `Electric Guitar Smoke Test`, compare the same solo phrase at bar 7 (dry) and bar 9 (reverb and delay).
 Three song sources are supported from the topbar and URL parameters:
 
 - Same path as `index.html`: default `songs/catalog.js` (or `?catalog=<path>`).
 - Local folder on disk: click `Folder...` to load every `.js` song file in a local directory without requiring a `catalog.js` file (export with `Download MP3` or `Download Sheet`; `Copy link` is disabled for local folders because browsers hide local paths).
 - Public GitHub or direct `.js` URL: enter `owner/repo/songs`, `https://github.com/owner/repo/tree/main/songs`, or a single `.js` file URL in `Source` and click `Load`, or open `?gh=owner/repo/songs` or `?song=<url>` directly; `Copy link` copies a self-contained `?song=<url>` link with no `catalog.js` required.
 
-Clicking `Loop` on a track highlights that row, enables the seek, `BPM`, and `Pitch` sliders, shows the active song title and section in the top-right status area, and starts stereo playback.
+Clicking `Loop` on a track highlights that row, enables the seek, `BPM`, and `Pitch` sliders, shows the song title, current bar number, and section in the top-right status area, and starts stereo playback. Bar numbers match the sheet music.
 
 Platform and launch limits:
 
 - Verified on Windows with Chrome over local HTTP and `file://`; macOS, Linux, Firefox, and Safari are untested.
 - Opening `index.html` directly over `file://` works for playback, loudness display, spectra, MP3 export, and sheet music export, but skips HTTP resource timing and blocks `fetch` requests for local song scripts so the `KB` column displays `Not available` and `Copy link` copies a local `file://` URL.
 - Direct share links (`?song=<Title-or-URL>` with optional `&inst=<comma-separated-instruments>`, `&gh=<owner/repo/path>`, or `&catalog=<path>`) wait for a click or key press when browser autoplay policies block unprompted audio.
+- Append `&bar=29` to start on the downbeat of bar 29 as numbered on the sheet. This works with `inst` selections. Missing, invalid, or out-of-range bar numbers start at bar 1. Playback loops back to the beginning of the song.
+- Use `&t=1:33` or `&t=93` to start at 93 seconds. Both formats accept fractions such as `&t=1:08.6`. The alias `time` also works. A valid timestamp takes precedence over `bar`. Invalid or out-of-range times fall back to the requested bar or the beginning.
 
 Result and export limits:
 

@@ -76,6 +76,9 @@ Each entry under `instruments.<name>` defines a synthesizer patch.
 | `bankPiano` | `soundboardMix` | `AudioWorklet` modal grand piano (Bank, Zambon, and Fontana 2010) with stiff-string inharmonicity, dual-polarization two-stage decay, felt-hammer dynamics, phantom partials, and soundboard convolution (requires HTTPS or localhost). |
 | `acousticGuitar` | `pluckPos`, `bodyMix` | `AudioWorklet` extended digital waveguide acoustic guitar (Valimaki et al. 1996) with dual-polarization strings, Thiran fractional-delay tuning, pluck-position comb excitation, and guitar-body convolution (requires HTTPS or localhost). |
 | `waveguideBass` | `style` (`finger`, `pick`, `slap`), `pluckPos` | `AudioWorklet` extended digital waveguide electric bass (Valimaki et al. 1996) with dual-polarization strings, Thiran fractional-delay tuning, magnetic pickup comb filtering, and finger/pick/slap excitations (requires HTTPS or localhost). |
+| `electricLead` | `pluckPos`, `pickupPos` | `AudioWorklet` electric guitar based on [Lindroos, Penttinen and Välimäki (2011)](https://doi.org/10.1162/COMJ_a_00066). Measure the pick position as a fraction of the fretted string length and pickup position as a fraction of the open string length, both from the bridge. Requires HTTPS or localhost. |
+
+Use `electric-lead-direct` for the clean pickup with its high shelf. The `electric-lead` preset adds overdrive and cabinet filters. Single-note events accept `bendTo` (target MIDI pitch), `bendSec` and `vibratoCents` (peak depth, default 5, zero for a steady hold). Bends retune the vibrating string and vibrato builds after the attack. For example, `{ inst: 'lead', at: 6, note: 72, dur: 7.9, vel: .37, bendTo: 74.25, bendSec: .028, vibratoCents: 6 }` plays a quick bend with light vibrato.
 
 Transposition from the live `Pitch` slider applies to instruments whose source is not `noise` or `metal`, whose `source.startHz` is undefined, and whose instrument name is not `rim`.
 

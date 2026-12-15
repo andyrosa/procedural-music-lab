@@ -72,6 +72,7 @@
     bankPiano: 'bank-modal-piano-processor',
     acousticGuitar: 'waveguide-acoustic-guitar-processor',
     waveguideBass: 'waveguide-electric-bass-processor',
+    electricLead: 'waveguide-electric-lead-processor',
   };
   const WORKLET_SCRIPT_URL = (typeof document !== 'undefined' && document.currentScript && document.currentScript.src)
     ? new URL('dsp-worklet.js', document.currentScript.src).href
@@ -775,24 +776,24 @@
       });
     }
 
-    function triggerSingleNote(patch, midiNote, bendToMidi, bendSeconds, startTime, durationSeconds, gainLevel, panOverride, panToOverride) {
+    function triggerSingleNote(patch, midiNote, bendToMidi, bendSeconds, startTime, durationSeconds, gainLevel, panOverride, panToOverride, vibratoCents) {
       const sourceSpec = patch.source;
       const envSpec = patch.env || {};
       const safeDur = Math.max(0.04, durationSeconds);
       if (patch.workletNode) {
         const startSample = Math.max(0, Math.round(startTime * audioCtx.sampleRate));
-        if (sourceSpec.type === 'bankPiano' || sourceSpec.type === 'acousticGuitar' || sourceSpec.type === 'waveguideBass') {
-          const releaseSample = Math.max(startSample + 64, Math.round((startTime + safeDur) * audioCtx.sampleRate));
-          patch.workletNode.port.postMessage({
-            type: 'noteOn',
-            midiNote: midiNote !== null && midiNote !== undefined ? midiNote : 60,
-            velocity: gainLevel,
-            startSample: startSample,
-            releaseSample: releaseSample,
-            pluckPos: sourceSpec.pluckPos,
-            style: sourceSpec.style,
-          });
-        }
+        const releaseSample = Math.max(startSample + 64, Math.round((startTime + safeDur) * audioCtx.sampleRate));
+        patch.workletNode.port.postMessage({
+          type: 'noteOn',
+          midiNote: midiNote !== null && midiNote !== undefined ? midiNote : 60,
+          velocity: gainLevel,
+          startSample, releaseSample,
+          pluckPos: sourceSpec.pluckPos,
+          style: sourceSpec.style,
+          pickupPos: sourceSpec.pickupPos,
+          bendTo: bendToMidi, bendSec: bendSeconds,
+          vibratoCents,
+        });
         return;
       }
       const releaseTail = envSpec.release !== undefined ? envSpec.release : 0.04;
@@ -1140,7 +1141,8 @@
           durationSeconds,
           baseGain,
           event.pan,
-          event.panTo
+          event.panTo,
+          event.vibratoCents
         );
       }
     }
@@ -1676,6 +1678,11 @@
       return state.bpmOverride !== null ? state.bpmOverride : compiled.def.score.bpm;
     }
 
+    function playbackPosition(nowTime) {
+      // The scheduler starts slightly in the future. Hold the requested position until then.
+      return state.elapsedOffsetSeconds + Math.max(0, nowTime - state.clipStartAudioTime);
+    }
+
     function getPublicState() {
       const desc = SONG_DESCRIPTORS[state.songIndex] || null;
       const compiled = REGISTERED_SONGS[state.songIndex] || null;
@@ -1690,19 +1697,22 @@
       const effectiveLoopSec = compiled ? effectiveSteps * (60 / effectiveBpm / 4) : (desc ? desc.loopDurationSeconds : 0);
       let elapsedSeconds = 0;
       let sectionLabel = '';
+      let barNumber = null;
       if (desc && compiled && (state.playing || state.paused)) {
         if (state.playing && state.engine) {
-          elapsedSeconds = Math.max(0, state.engine.audioCtx.currentTime - state.clipStartAudioTime + state.elapsedOffsetSeconds);
+          elapsedSeconds = playbackPosition(state.engine.audioCtx.currentTime);
         } else {
           elapsedSeconds = Math.max(0, state.elapsedOffsetSeconds);
         }
         const stepSec = 60 / effectiveBpm / 4;
         const rawBar = Math.floor(elapsedSeconds / (stepSec * STEPS_PER_BAR));
         const currentBar = isLooping ? (rawBar % compiled.totalBars) : Math.min(compiled.totalBars - 1, rawBar);
+        barNumber = currentBar + 1;
         sectionLabel = resolveSection(compiled, currentBar).sectionLabel;
       }
       return {
         playing: state.playing,
+        waitingForAudio: state.playing && state.engine.audioCtx.state === 'suspended',
         paused: state.paused,
         loop: isLooping,
         playAllMode: state.playAllMode,
@@ -1715,6 +1725,7 @@
         transposeSemitones: state.transposeSemitones,
         keyLabel: desc ? desc.keyLabel : '',
         sectionLabel: sectionLabel,
+        barNumber: barNumber,
         elapsedSeconds: elapsedSeconds,
         clipDurationSeconds: state.clipDurationSeconds,
         loopDurationSeconds: effectiveLoopSec,
@@ -1807,7 +1818,7 @@
         return;
       }
       const frozenElapsed = state.engine
-        ? Math.max(0, state.engine.audioCtx.currentTime - state.clipStartAudioTime + state.elapsedOffsetSeconds)
+        ? playbackPosition(state.engine.audioCtx.currentTime)
         : Math.max(0, state.elapsedOffsetSeconds);
       state.sessionId += 1;
       clearTimers();
@@ -1845,7 +1856,7 @@
       }
     }
 
-    function startSongInternal(songIndex, playAllMode, durationSeconds, gapSeconds, startStepIndex, preserveBpmOverride) {
+    function startSongInternal(songIndex, playAllMode, durationSeconds, gapSeconds, startStepIndex, preserveBpmOverride, startSeconds) {
       let engine;
       try {
         engine = ensureEngineReady();
@@ -1871,7 +1882,11 @@
       const score = songDef.score;
       const initialStepSeconds = 60 / getEffectiveBpm(compiled) / 4;
       const totalSongSteps = compiled.totalBars * STEPS_PER_BAR;
-      const initialStep = ((startStepIndex % totalSongSteps) + totalSongSteps) % totalSongSteps;
+      const hasTime = Number.isFinite(startSeconds) && startSeconds >= 0 && startSeconds < totalSongSteps * initialStepSeconds;
+      const initialStep = hasTime
+        ? Math.round(startSeconds / initialStepSeconds)
+        : ((startStepIndex % totalSongSteps) + totalSongSteps) % totalSongSteps;
+      const initialPosition = hasTime ? startSeconds : initialStep * initialStepSeconds;
 
       state.songIndex = songIndex;
       state.playing = true;
@@ -1880,7 +1895,7 @@
       state.clipDurationSeconds = durationSeconds;
       state.gapSeconds = gapSeconds;
       state.clipStartAudioTime = engine.audioCtx.currentTime + 0.04;
-      state.elapsedOffsetSeconds = initialStep * initialStepSeconds;
+      state.elapsedOffsetSeconds = initialPosition;
 
       claimPlaybackSession(engine);
       // iOS reports "interrupted" instead of "suspended" after a phone call or after the page was hidden.
@@ -1914,7 +1929,8 @@
         const playSteps = !isLooping && playPct < 100
           ? Math.max(STEPS_PER_BAR, Math.round(totalSongSteps * (playPct / 100)))
           : totalSongSteps;
-        let nextStepTime = startAudioTime;
+        // Keep the grid aligned to the requested time, even between sixteenth notes.
+        let nextStepTime = startAudioTime + (initialStep * initialStepSeconds - initialPosition);
         let nextStepIndex = initialStep;
         let finishScheduled = false;
 
@@ -1953,7 +1969,7 @@
             const barStep = wrappedStep % STEPS_PER_BAR;
             const secCtx = resolveSection(compiled, songBar);
             const stepInSection = secCtx.barInSection * STEPS_PER_BAR + barStep;
-            const scheduledTime = nextStepTime + computeStepOffset(score, wrappedStep, stepSeconds);
+            const scheduledTime = Math.max(startAudioTime, nextStepTime + computeStepOffset(score, wrappedStep, stepSeconds));
             const velocityScale = 0.88 + 0.12 * deterministicUnit(wrappedStep + 311);
 
             const tracks = secCtx.section.tracks;
@@ -2009,9 +2025,13 @@
       });
     }
 
-    function play(songIndexOrId, durationSeconds) {
+    function play(songIndexOrId, durationSeconds, startBar, startSeconds) {
       const resolvedIndex = resolveSongIndex(songIndexOrId);
-      startSongInternal(resolvedIndex, false, durationSeconds === undefined ? null : durationSeconds, DEFAULT_GAP_SECONDS, 0);
+      // Use the one-based sheet number and schedule the downbeat directly, before any audio starts.
+      const startStep = Number.isInteger(startBar) && startBar >= 1 && startBar <= REGISTERED_SONGS[resolvedIndex].totalBars
+        ? (startBar - 1) * STEPS_PER_BAR
+        : 0;
+      startSongInternal(resolvedIndex, false, durationSeconds === undefined ? null : durationSeconds, DEFAULT_GAP_SECONDS, startStep, false, startSeconds);
     }
 
     function playAll(clipDurationSeconds, gapSeconds) {
@@ -2068,7 +2088,7 @@
       const newLoopSec = totalSongSteps * (60 / clampedBpm / 4);
       if (state.playing && state.engine) {
         const nowTime = state.engine.audioCtx.currentTime;
-        const currentElapsed = Math.max(0, nowTime - state.clipStartAudioTime + state.elapsedOffsetSeconds);
+        const currentElapsed = playbackPosition(nowTime);
         const progressRatio = (currentElapsed % oldLoopSec) / oldLoopSec;
         state.clipStartAudioTime = nowTime;
         state.elapsedOffsetSeconds = progressRatio * newLoopSec;
@@ -2788,24 +2808,35 @@
   }
 
   function midiToDiatonic(midiNote) {
+    // Place detuned notes and bend targets on the nearest staff position.
+    const semitone = Math.round(midiNote);
     const semitoneToStep = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6];
     const semitoneIsSharp = [false, true, false, true, false, false, true, false, true, false, true, false];
-    const octave = Math.floor(midiNote / SEMITONES_PER_OCTAVE) - 1;
-    const pitchClass = ((midiNote % SEMITONES_PER_OCTAVE) + SEMITONES_PER_OCTAVE) % SEMITONES_PER_OCTAVE;
+    const octave = Math.floor(semitone / SEMITONES_PER_OCTAVE) - 1;
+    const pitchClass = ((semitone % SEMITONES_PER_OCTAVE) + SEMITONES_PER_OCTAVE) % SEMITONES_PER_OCTAVE;
     return {
       diatonicStep: octave * 7 + semitoneToStep[pitchClass],
       isSharp: semitoneIsSharp[pitchClass],
     };
   }
 
+  function formatSheetTime(seconds) {
+    const tenths = Math.round(seconds * 10);
+    const minutes = Math.floor(tenths / 600);
+    const wholeSeconds = Math.floor(tenths / 10) % 60;
+    return minutes + ':' + String(wholeSeconds).padStart(2, '0') + '.' + (tenths % 10);
+  }
+
   function collectSongSheetBars(compiled, barLimit) {
     const barCount = barLimit ? Math.min(compiled.totalBars, barLimit) : compiled.totalBars;
+    const secondsPerBar = STEPS_PER_BAR * (60 / compiled.def.score.bpm / 4);
     const bars = [];
     let nextChordId = 1;
     for (let barIndex = 0; barIndex < barCount; barIndex++) {
       const secCtx = resolveSection(compiled, barIndex);
       const barRecord = {
         barNumber: barIndex + 1,
+        startTime: formatSheetTime(barIndex * secondsPerBar),
         sectionLabel: secCtx.barInSection === 0 ? secCtx.sectionLabel : '',
         byInstrument: Object.create(null),
       };
@@ -2942,7 +2973,9 @@
     const BARS_PER_SYSTEM = 4;
     const LEFT_MARGIN = 124;
     const BAR_WIDTH = 205;
-    const SYSTEM_WIDTH = LEFT_MARGIN + BARS_PER_SYSTEM * BAR_WIDTH + 16;
+    const RIGHT_MARGIN = 16;
+    const SYSTEM_WIDTH = LEFT_MARGIN + BARS_PER_SYSTEM * BAR_WIDTH + RIGHT_MARGIN;
+    const headerColumns = LEFT_MARGIN + 'fr repeat(' + BARS_PER_SYSTEM + ', ' + BAR_WIDTH + 'fr) ' + RIGHT_MARGIN + 'fr';
     const LINE_GAP = 7;
     const HALF_GAP = LINE_GAP / 2;
     const PITCHED_STAFF_HEIGHT = 78;
@@ -3246,6 +3279,17 @@
       const systemHeight = Math.max(88, cursorY + 18);
       const staffRightX = LEFT_MARGIN + sysBars.length * BAR_WIDTH;
       const parts = [];
+      // Keep the bar starts aligned with the score while scrolling through the instruments.
+      parts.push('<section class="sheet-system"><div class="bar-header" style="grid-template-columns:' + headerColumns + '">');
+      parts.push('<div class="instrument-heading">Instrument</div>');
+      for (const bar of sysBars) {
+        parts.push('<div class="bar-heading"><span class="bar-number">Bar ' + bar.barNumber + '</span>');
+        if (bar.sectionLabel) {
+          parts.push(' <strong>' + escapeHtmlText(bar.sectionLabel) + '</strong>');
+        }
+        parts.push('<span class="bar-time">' + bar.startTime + '</span></div>');
+      }
+      parts.push('</div>');
       parts.push('<svg class="system-svg" viewBox="0 0 ' + SYSTEM_WIDTH + ' ' + systemHeight + '" xmlns="http://www.w3.org/2000/svg">');
 
       if (activeSpecs.length > 0) {
@@ -3253,16 +3297,6 @@
         const lastSpec = activeSpecs[activeSpecs.length - 1];
         const lastBottom = lastSpec.isPitched ? (lastSpec.topY + 4 * LINE_GAP) : (lastSpec.topY + 12);
         parts.push('<line x1="' + (LEFT_MARGIN - 36) + '" y1="' + firstTop + '" x2="' + (LEFT_MARGIN - 36) + '" y2="' + lastBottom + '" stroke="#111" stroke-width="1.8"/>');
-      }
-
-      // Bar numbers and section headings along top.
-      for (let barIdx = 0; barIdx < sysBars.length; barIdx++) {
-        const barObj = sysBars[barIdx];
-        const barStartX = LEFT_MARGIN + barIdx * BAR_WIDTH;
-        parts.push('<text x="' + (barStartX + 2) + '" y="' + (TOP_PAD - 12) + '" font-size="10" fill="#555">' + barObj.barNumber + '</text>');
-        if (barObj.sectionLabel) {
-          parts.push('<text x="' + (barStartX + 22) + '" y="' + (TOP_PAD - 12) + '" font-size="11" font-weight="700" fill="#111">' + escapeHtmlText(barObj.sectionLabel) + '</text>');
-        }
       }
 
       for (let specIdx = 0; specIdx < activeSpecs.length; specIdx++) {
@@ -3357,7 +3391,7 @@
         }
       }
 
-      parts.push('</svg>');
+      parts.push('</svg></section>');
       svgs.push(parts.join(''));
     }
     return svgs.join('\n');
@@ -3395,8 +3429,15 @@
       '    h1 { margin: 0; font-size: 24px; }',
       '    .meta { font-family: system-ui, sans-serif; font-size: 13px; color: #444444; }',
       '    .summary { margin: 0 0 16px 0; font-family: system-ui, sans-serif; font-size: 12px; color: #555555; }',
-      '    .system-svg { display: block; width: 100%; height: auto; margin-bottom: 14px; page-break-inside: avoid; }',
-      '    @media print { body { margin: 0; max-width: none; } }',
+      '    .sheet-system { margin-bottom: 14px; break-inside: avoid; }',
+      '    .bar-header { display: grid; position: sticky; top: 0; z-index: 1; background: #f5f8fa; border-block: 1px solid #cbd6dc; font: 12px/1.4 system-ui, sans-serif; font-variant-numeric: tabular-nums; }',
+      '    .instrument-heading { align-self: center; text-align: center; font-weight: 600; color: #465762; }',
+      '    .bar-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; border-left: 1px solid #cbd6dc; padding: 4px 8px; }',
+      '    .bar-number { color: #465762; }',
+      '    .bar-time { flex-basis: 100%; font-size: 16px; font-weight: 700; color: #12536c; }',
+      '    .system-svg { display: block; width: 100%; height: auto; }',
+      '    @media screen and (max-width: 720px) { body { min-width: 688px; } }',
+      '    @media print { body { margin: 0; max-width: none; } .bar-header { position: static; } }',
       '  </style>',
       '</head>',
       '<body>',
@@ -3444,12 +3485,26 @@
     }
   }
 
+  // Offline comparisons can pass a recording through the same static effect
+  // stages as a preset without creating another player or a song bus.
+  function connectStaticEffects(input, stages) {
+    const compiled = stages.map(function (stage) {
+      if (stage.type !== 'shaper') return stage;
+      const curveData = stage.curve === 'softClip'
+        ? createCurve(SOFT_CLIP_DRIVE, 0, true)
+        : createCurve(OVERDRIVE_DRIVE, OVERDRIVE_BIAS, false);
+      return Object.assign({}, stage, { curveData });
+    });
+    return applyFilterChain(input.context, input, compiled, 0, 0, []);
+  }
+
   rootScope.AudioEngine = {
     SONGS: SONG_DESCRIPTORS,
     PRESETS: INSTRUMENT_PRESETS,
     clearSongs: clearSongs,
     registerPreset: registerPreset,
     getPreset: getPreset,
+    connectStaticEffects: connectStaticEffects,
     registerSong: registerSong,
     setSongPlayPercent: setSongPlayPercent,
     applyCatalogPlayPercents: applyCatalogPlayPercents,

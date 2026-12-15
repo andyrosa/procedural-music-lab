@@ -44,6 +44,9 @@
     }
 
     .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 100;
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -607,9 +610,6 @@
       }
 
       .topbar {
-        position: sticky;
-        top: 0;
-        z-index: 100;
         width: auto;
         margin: -10px -10px 10px -10px;
         padding: 8px 10px;
@@ -956,9 +956,9 @@
       </div>
       <div class="topbar-bottom">
         <div class="seek-group">
-          <span id="elapsedTime" class="seek-time seek-time-left">0.0 s</span>
-          <input type="range" id="seekControl" aria-label="Seek position" min="0" max="60" step="0.1" value="0" disabled>
-          <span id="totalTime" class="seek-time">0.0 s</span>
+          <span id="elapsedTime" class="seek-time seek-time-left">0:00</span>
+          <input type="range" id="seekControl" aria-label="Seek position" aria-valuetext="0:00" min="0" max="60" step="0.1" value="0" disabled>
+          <span id="totalTime" class="seek-time">0:00</span>
         </div>
         <div class="topbar-sliders">
           <label class="volume-group" for="volumeControl">
@@ -993,7 +993,7 @@
         </span>
         <span class="diag-item">
           <span class="diag-label">Clock</span>
-          <span id="diagClock" class="diag-value">0.0 s</span>
+          <span id="diagClock" class="diag-value">0:00</span>
         </span>
         <span class="diag-item diag-item-peak">
           <span class="diag-label">Peak</span>
@@ -1054,16 +1054,18 @@
   </div>
 
   <script src="lame.min.js"></script>
-  <script src="audio-engine.js"></script>
+  <script src="audio-engine.js?v=bar-number"></script>
   <script src="dsp-worklet.js"></script>
   <script src="instruments/bank-concert-piano.js"></script>
   <script src="instruments/acoustic-guitar.js"></script>
   <script src="instruments/electric-bass.js"></script>
+  <script src="instruments/electric-lead.js"></script>
   <script>
     (function () {
       'use strict';
 
       const PERCENT_SCALE = 100;
+      const VOLUME_STORAGE_KEY = 'procedural-music-lab.volumePercent';
       const BYTES_PER_KB = 1024;
       const DEFAULT_CATALOG_PATH = 'songs/catalog.js';
       const VIEW_MODE_SHEET = 'sheet';
@@ -1076,6 +1078,8 @@
       const requestedGhParam = pageParams.get('gh');
       const requestedSongParam = pageParams.get('song');
       const requestedViewParam = (pageParams.get('view') || '').trim().toLowerCase();
+      const localLab = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
+      let localCatalogText = null;
       let activeSourceKind = 'builtin';
       let activeCatalogParam = requestedCatalogParam || '';
       let activeGhParam = requestedGhParam || '';
@@ -1211,6 +1215,19 @@
         });
       }
 
+      function formatTime(seconds) {
+        const whole = Math.floor(seconds);
+        return Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0');
+      }
+
+      function showSeekTime(seconds) {
+        const label = formatTime(seconds);
+        if (elapsedTime.textContent !== label) {
+          elapsedTime.textContent = label;
+          seekControl.setAttribute('aria-valuetext', label);
+        }
+      }
+
       function renderPlayerState(playerState) {
         const isActive = playerState.playing || playerState.paused;
 
@@ -1238,8 +1255,8 @@
             seekControl.value = '0';
             lastSeekValue = 0;
           }
-          setTextIfChanged(elapsedTime, '0.0 s');
-          setTextIfChanged(totalTime, '0.0 s');
+          showSeekTime(0);
+          setTextIfChanged(totalTime, '0:00');
           return;
         }
 
@@ -1290,11 +1307,17 @@
           lastSeekValue = nextProgress;
         }
 
-        setTextIfChanged(elapsedTime, nextProgress.toFixed(1) + ' s');
-        setTextIfChanged(totalTime, loopDuration.toFixed(1) + ' s');
+        if (!isUserSeeking) showSeekTime(rawProgress);
+        setTextIfChanged(totalTime, formatTime(Math.round(loopDuration)));
 
         const nextTitle = playerState.title || '';
-        const nextSection = playerState.sectionLabel || '';
+        // Older cached engines provide elapsed time and tempo but no bar number.
+        const barNumber = playerState.barNumber ?? Math.min(
+          audioEngine.SONGS[playerState.songIndex].totalBars,
+          Math.floor(rawProgress / (4 * 60 / playerState.bpm)) + 1
+        );
+        const nextSection = 'Bar ' + barNumber
+          + (playerState.sectionLabel ? ' · ' + playerState.sectionLabel : '');
 
         if (nextTitle !== lastStatusTitle) {
           setTextIfChanged(statusTitle, nextTitle);
@@ -1306,6 +1329,15 @@
         }
       }
 
+      try {
+        const savedVolume = (localStorage.getItem(VOLUME_STORAGE_KEY) || '').trim();
+        const percent = Number(savedVolume);
+        if (savedVolume && Number.isInteger(percent) && percent >= 0 && percent <= PERCENT_SCALE) {
+          volumeControl.value = String(percent);
+        }
+      } catch (_) {
+        // Keep the default volume when storage is unavailable.
+      }
       const initialPercent = Number(volumeControl.value);
       const player = audioEngine.createPlayer({
         audioCtx: null,
@@ -1815,6 +1847,13 @@
           const descCell = document.createElement('td');
           descCell.className = 'col-description';
           descCell.appendChild(document.createTextNode(song.description));
+          if (activeSourceKind === 'builtin' && song.id === 'electric-guitar-smoke-test') {
+            const compareLink = document.createElement('a');
+            compareLink.className = 'desc-paper-link';
+            compareLink.href = 'guitar-compare/';
+            compareLink.textContent = 'Compare amp off and on';
+            descCell.append(' ', compareLink);
+          }
           if (Array.isArray(song.instrumentCitations) && song.instrumentCitations.length > 0) {
             for (let citeIdx = 0; citeIdx < song.instrumentCitations.length; citeIdx++) {
               const cite = song.instrumentCitations[citeIdx];
@@ -1848,14 +1887,14 @@
           const fullSec = Math.round(song.loopDurationSeconds);
           if (song.playPercent && song.playPercent < 100) {
             const partialSec = Math.round(song.loopDurationSeconds * (song.playPercent / 100));
-            lengthCell.appendChild(document.createTextNode(partialSec + 's'));
+            lengthCell.appendChild(document.createTextNode(formatTime(partialSec)));
             const partialBadge = document.createElement('span');
             partialBadge.className = 'partial-badge';
             partialBadge.textContent = song.playPercent + '%';
-            partialBadge.title = 'Plays ' + song.playPercent + '% of ' + fullSec + ' s in Play All and in-game';
+            partialBadge.title = 'Plays ' + song.playPercent + '% of ' + formatTime(fullSec) + ' in Play All and in-game';
             lengthCell.appendChild(partialBadge);
           } else {
-            lengthCell.textContent = fullSec + ' s';
+            lengthCell.textContent = formatTime(fullSec);
           }
 
           const sizeCell = document.createElement('td');
@@ -2034,8 +2073,8 @@
 
           const lengthValue = lengthValues[songIndex];
           const lengthCluster = applyMetricClusterClass(lengthCells[songIndex], lengthValue, lengthMedian, LENGTH_CLUSTER_HALF_BAND_SECONDS);
-          lengthCells[songIndex].title = lengthValue + ' s (' + lengthCluster + '; catalog median '
-            + lengthMedian + ' +/- ' + LENGTH_CLUSTER_HALF_BAND_SECONDS + ' s).';
+          lengthCells[songIndex].title = formatTime(lengthValue) + ' (' + lengthCluster + '). Catalog median '
+            + formatTime(Math.round(lengthMedian)) + ' ± ' + formatTime(LENGTH_CLUSTER_HALF_BAND_SECONDS) + '.';
         }
       }
 
@@ -2137,6 +2176,11 @@
         if (!Number.isNaN(parsedPercent)) {
           setTextIfChanged(volumeValue, parsedPercent + '%');
           player.setVolume(parsedPercent / PERCENT_SCALE);
+          try {
+            localStorage.setItem(VOLUME_STORAGE_KEY, volumeControl.value);
+          } catch (_) {
+            // Volume still works for this session if storage is blocked or full.
+          }
         }
       });
 
@@ -2160,6 +2204,10 @@
 
       seekControl.addEventListener('pointerdown', function () {
         isUserSeeking = true;
+      });
+
+      seekControl.addEventListener('input', function () {
+        showSeekTime(seekControl.valueAsNumber);
       });
 
       seekControl.addEventListener('pointerup', function () {
@@ -2224,6 +2272,13 @@
         }
       }
 
+      function parseStartTime(value) {
+        const text = (value || '').trim();
+        if (/^\d+(?:\.\d+)?$/.test(text)) return Number(text);
+        const clock = /^(\d+):([0-5]\d(?:\.\d+)?)$/.exec(text);
+        return clock ? Number(clock[1]) * 60 + Number(clock[2]) : null;
+      }
+
       function autoPlayFromQuery(forceSongIndex) {
         const params = new URLSearchParams(window.location.search);
         const requestedSong = params.get('song');
@@ -2257,25 +2312,36 @@
           }
           updateInstButtonLabel(matchedIndex);
         }
-        clearError();
-        player.play(matchedIndex);
+        const barParam = (params.get('bar') || '').trim();
+        const startBar = /^\d+$/.test(barParam) ? Number(barParam) : 1;
+        const startSeconds = parseStartTime(params.get('t') || params.get('time'));
+        function playFromQuery() {
+          clearError();
+          player.play(matchedIndex, null, startBar, startSeconds);
+        }
+        playFromQuery();
 
         const songTitle = audioEngine.SONGS[matchedIndex].title;
-        function startOnGesture() {
-          window.removeEventListener('pointerdown', startOnGesture, true);
+        function needsGesture() {
+          const state = player.getState();
+          return !state.paused && (!state.playing || state.waitingForAudio);
+        }
+        function removeGestureListeners() {
+          window.removeEventListener('click', startOnGesture);
           window.removeEventListener('keydown', startOnGesture, true);
-          if (!player.getState().playing && !player.getState().paused) {
-            clearError();
-            player.play(matchedIndex);
+        }
+        function startOnGesture() {
+          removeGestureListeners();
+          if (needsGesture()) {
+            playFromQuery();
           }
         }
-        window.addEventListener('pointerdown', startOnGesture, true);
+        window.addEventListener('click', startOnGesture);
         window.addEventListener('keydown', startOnGesture, true);
 
         window.setTimeout(function () {
-          if (player.getState().playing || player.getState().paused) {
-            window.removeEventListener('pointerdown', startOnGesture, true);
-            window.removeEventListener('keydown', startOnGesture, true);
+          if (!needsGesture()) {
+            removeGestureListeners();
             return;
           }
           updateRowHighlight(matchedIndex, true);
@@ -2384,6 +2450,7 @@
       }
 
       function resetLoadedCatalog() {
+        localCatalogText = null;
         player.stop();
         lastActiveSongIndex = -1;
         pendingScrollToActiveRow = false;
@@ -2451,8 +2518,8 @@
         }
       }
 
-      async function fetchAndLoadJsBlob(fetchUrl) {
-        const response = await fetch(fetchUrl);
+      async function fetchAndLoadJsBlob(fetchUrl, options) {
+        const response = await fetch(fetchUrl, options);
         if (!response.ok) {
           throw new Error('HTTP ' + response.status + ' loading ' + fetchUrl);
         }
@@ -2461,7 +2528,7 @@
         const blobUrl = URL.createObjectURL(new Blob([scriptText], { type: 'application/javascript' }));
         activeBlobUrls.push(blobUrl);
         await loadScript(blobUrl);
-        return { blobUrl: blobUrl, byteSize: byteSize };
+        return { blobUrl: blobUrl, byteSize: byteSize, scriptText };
       }
 
       function parseSourceSpec(rawInput) {
@@ -2586,7 +2653,13 @@
         }
         try {
           const catalogUrl = new URL(cleanPath, window.location.href);
-          await loadScript(catalogUrl.href);
+          let catalogText = null;
+          if (isDefault && localLab) {
+            const catalog = await fetchAndLoadJsBlob(catalogUrl.href, { cache: 'no-store' });
+            catalogText = catalog.scriptText;
+          } else {
+            await loadScript(catalogUrl.href);
+          }
           if (!Array.isArray(window.MUSIC_LAB_CATALOG)) {
             throw new Error('Catalog did not define window.MUSIC_LAB_CATALOG: ' + cleanPath);
           }
@@ -2604,10 +2677,34 @@
             }
           }
           finishCatalogRender(runAutoPlay, -1);
+          localCatalogText = catalogText;
         } catch (loadError) {
           loadedSourceInputValue = '';
           updateSourceLoadButtonState();
           showError(loadError && loadError.message ? loadError.message : String(loadError));
+        }
+      }
+
+      // Local static servers do not notify open tabs about new songs. Only
+      // refresh an idle built-in list, without replaying the URL's song.
+      function catalogIsIdle() {
+        const state = player.getState();
+        return localCatalogText !== null && !document.hidden && !state.playing && !state.paused
+          && !activeInstTarget && !activeShareTarget && !sourceInput.value.trim();
+      }
+
+      async function checkLocalCatalog() {
+        if (!catalogIsIdle()) return;
+        const previous = localCatalogText;
+        try {
+          const response = await fetch(DEFAULT_CATALOG_PATH, { cache: 'no-store' });
+          if (!response.ok) return;
+          const text = await response.text();
+          if (text !== previous && localCatalogText === previous && catalogIsIdle()) {
+            await loadCatalogFromUrl(DEFAULT_CATALOG_PATH, false, false);
+          }
+        } catch (_) {
+          // Keep the current list available while the local server is offline.
         }
       }
 
@@ -2833,7 +2930,7 @@
         diagSession.classList.toggle('is-warn', diag.audioSessionType === 'ambient');
 
         setTextIfChanged(diagRate, diag.sampleRate > 0 ? (diag.sampleRate + ' Hz') : 'Not available');
-        setTextIfChanged(diagClock, diag.currentTime.toFixed(1) + ' s');
+        setTextIfChanged(diagClock, formatTime(diag.currentTime));
 
         if (diag.peakDbfs === null) {
           setTextIfChanged(diagPeak, '-inf dBFS');
@@ -2870,6 +2967,10 @@
 
       setTextIfChanged(volumeValue, initialPercent + '%');
       renderPlayerState(player.getState());
+      if (localLab && requestedViewParam !== VIEW_MODE_SHEET) {
+        window.setInterval(checkLocalCatalog, 5000);
+        document.addEventListener('visibilitychange', checkLocalCatalog);
+      }
       if (requestedGhParam) {
         loadFromSourceInput(requestedGhParam, false, true);
       } else if (requestedSongParam && isDirectSongUrl(requestedSongParam)) {

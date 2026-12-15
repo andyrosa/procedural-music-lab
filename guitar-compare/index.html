@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guitar amp comparison · Procedural Music Lab</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box }
+  :root { color-scheme: dark; font: 16px/1.5 system-ui,sans-serif; background:#0b111c; color:#f2f6fc }
+  body { margin:0 auto; max-width:1080px; padding:20px }
+  header, .controls, .label, footer { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap }
+  a { color:#a0cbff; text-underline-offset:4px }
+  header,footer,p,.mode { color:#aabbcf; font-size:14px }
+  header a { text-decoration:none }
+  header { padding-bottom:18px; border-bottom:1px solid #2c384c }
+  h1 { margin:20px 0 4px; line-height:1.1; font-size:clamp(27px,5vw,36px); letter-spacing:-.04em }
+  p { margin:8px 0 18px }
+  button { cursor:pointer; font:600 14px system-ui,sans-serif; color:inherit; background:#1b273a; border:0; border-radius:7px; padding:12px 16px }
+  button:hover { filter:brightness(1.16) }
+  button:disabled { opacity:.55; cursor:wait }
+  .controls { margin:18px 0 12px }
+  .mode { display:flex; padding:4px; background:#151f30; border-radius:10px }
+  .mode button { padding:9px 14px; background:transparent }
+  .mode [aria-pressed=true] { color:white; background:#30415b }
+  #pair { background:#c2ddff; color:#102039; min-width:156px }
+  .takes {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px}
+  .take,.spectrum { padding:14px 18px; background:#121d2d; border:1px solid #29394e; border-radius:14px }
+  #before { --accent:#6fe0c8 }
+  #after { --accent:#ffc074 }
+  .drive {display:inline-flex; align-items:center; gap:6px; font-size:14px; cursor:pointer}
+  .drive input {margin:0; accent-color:var(--accent); width:16px; height:16px}
+  .spectrum summary {cursor:pointer; color:#c6d5e8; font-size:14px; font-weight:600}
+  .spectrum[open] summary {margin-bottom:10px}
+  .spectrum .legend {justify-content:flex-end}
+  .take button { padding:9px 12px }
+  .take.active { border-color:var(--accent) }
+  h2 { font-size:17px; margin:0; font-weight:600 }
+  .take button, b { color:var(--accent) }
+  b { display:inline-block; width:30px; text-align:center; border:1px solid currentColor; border-radius:6px; margin-right:10px; font:600 15px/28px monospace }
+  canvas { width:100%; display:block }
+  .wave {width:calc(100% - 52px); margin:8px 10px 6px 42px; height:40px}
+  .maps {font-size:12px; margin:18px 0 10px; color:#bccde2}
+  .maps h2 {color:#f2f6fc}
+  .scale {display:flex; align-items:center; gap:8px}
+  .scale i {width:130px;height:9px;border-radius:3px}
+  .spectrogram {margin:0 10px 24px 42px; position:relative; height:clamp(216px,26vw,288px); font:11px system-ui,sans-serif; font-variant-numeric:tabular-nums; color:#b4c5da}
+  .spectrogram canvas {height:100%; cursor:crosshair; touch-action:pan-y}
+  .spectrogram::before,.spectrogram::after {content:"";position:absolute; inset:0;pointer-events:none}
+  .spectrogram::before {
+    background:linear-gradient(to bottom,#ffffff20 1px,transparent 1px) 0 0/100% 16.66667%,
+               linear-gradient(to right,#ffffff20 1px,transparent 1px) 0 0/25% 100%;
+    outline:1px solid #ffffff23;
+  }
+  .spectrogram::after {left:var(--cursor,50%); width:1px; background:#ffffff90}
+  .take.active .spectrogram::after {left:var(--playhead); background:white}
+  .spectrogram span {position:absolute; white-space:nowrap;pointer-events:none}
+  .freq {right:calc(100% + 7px); transform:translateY(50%)}
+  .sec {top:calc(100% + 5px); transform:translateX(-50%)}
+  .spectrogram .guide {left:0;right:0;border-top:1px dashed #ffffff80}
+  #probe {font-size:13px; color:#c6d5e8; font-variant-numeric:tabular-nums; margin:10px 0 16px}
+  #plot {margin-top:8px}
+  #status { font-variant-numeric:tabular-nums; margin:10px 0 14px }
+  .spectrum { margin-bottom:18px; font-variant-numeric:tabular-nums }
+  .legend { display:flex; gap:14px; font-size:13px; font-weight:600 }
+  .legend span:first-child {color:#6fe0c8}
+  .legend span:last-child {color:#ffc074}
+  #plot {height:205px}
+  .time {display:flex; align-items:center; gap:12px; font-size:13px; color:#b7cae0}
+  .time input {flex:1; min-width:0; accent-color:#a0cbff; cursor:pointer}
+  .time output {color:white; font-weight:600}
+  .peaks {display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:12px 0}
+  .peaks div {background:#19273a; padding:8px 12px; border-radius:8px}
+  .peaks span {display:block; color:#b7cae0; font-size:12px}
+  .peaks strong {font-size:14px}
+  .peaks .a {color:#6fe0c8}
+  .peaks .b {color:#ffc074}
+  .peaks small {color:#aabbcf; padding:0 6px}
+  @media(max-width:720px) {
+    .takes {grid-template-columns:1fr;gap:8px}
+    .take {padding:9px 14px}
+    .wave {height:28px;margin-top:4px}
+    .controls>* {width:100%} .mode button {flex:1;padding:10px 4px}
+    .spectrum {padding:12px}
+  }
+  footer { padding-top:16px; border-top:1px solid #2c384c; font-size:13px }
+  @media(max-width:490px) {
+    body {padding:14px 10px} h2 {font-size:15px}
+    .mode button,.legend,.drive {font-size:12px}
+    .take .label {gap:5px}
+    .take button {padding:8px}
+    .take b {width:24px;line-height:24px;margin-right:6px}
+    .peaks {gap:4px}
+    .peaks div {padding:6px}
+    .peaks strong {font-size:12px}
+    .peaks small {padding:0 2px}
+    #plot {height:180px}
+  }
+</style>
+</head>
+<body>
+<header><a href="../">← Procedural Music Lab</a><span>D5 &nbsp; / &nbsp; MIDI 74 &nbsp; / &nbsp; 48 kHz</span></header>
+<main>
+  <h1>Guitar amp comparison</h1>
+  <div class="controls">
+    <div class="mode" role="group" aria-label="Guitar used for both clips">
+      <button id="lab" aria-pressed="true">Lab guitar</button>
+      <button id="fender" aria-pressed="false" disabled title="Loads the FreePats recording from GitHub">Recorded Fender</button>
+    </div>
+    <button id="pair" disabled>▶ Play A then B</button>
+  </div>
+  <p id="status" role="status">Preparing the comparison…</p>
+  <div class="label maps">
+    <h2>Spectrograms</h2>
+    <div class="scale" aria-label="Color scale from quiet to loud">−90 <i></i> −10 dBFS</div>
+  </div>
+  <div class="takes">
+  <section id="before" class="take">
+    <div class="label"><h2><b>A</b>Amp off</h2><button disabled>▶ Play A</button></div>
+    <canvas class="wave" aria-label="Waveform before the amp"></canvas>
+    <div class="spectrogram"><canvas role="img" aria-label="Before the amp. Time from 0 to 2 seconds, frequency from 0 to 6 kHz. Brighter colors indicate stronger frequencies."></canvas></div>
+  </section>
+  <section id="after" class="take">
+    <div class="label">
+      <h2><b>B</b>Amp on</h2>
+      <label class="drive"><input id="drive" type="checkbox" checked>Overdrive</label>
+      <button disabled>▶ Play B</button>
+    </div>
+    <canvas class="wave" aria-label="Waveform after the amp"></canvas>
+    <div class="spectrogram"><canvas role="img" aria-label="After the amp. Time from 0 to 2 seconds, frequency from 0 to 6 kHz. Brighter colors indicate stronger frequencies."></canvas></div>
+  </section>
+  </div>
+  <p id="probe">Brighter bands are louder. Point at either graph to compare the same frequency and time.</p>
+  <details class="spectrum">
+    <summary>Spectrum at the cursor</summary>
+    <div class="legend"><span>● A &nbsp;Amp off</span><span>● B &nbsp;Amp on</span></div>
+    <canvas id="plot" role="img" aria-label="Guitar levels before and after the amp, in dBFS. The first three peaks are listed below."></canvas>
+    <div class="peaks" id="peaks"></div>
+    <label class="time">Time in note <input id="time" type="range" min="0" max="2" step="0.01" value="1"><output id="seconds" for="time">1.00 s</output></label>
+  </details>
+</main>
+<footer>
+  <span><a href="https://freepats.zenvoid.org/ElectricGuitar/clean-electric-guitar.html">FreePats</a> · FSBS Electric Guitar Direct · Bridge pickup · CC0</span>
+  <a id="reference" href="https://raw.githubusercontent.com/freepats/electric-guitar-FSBS-direct/4c1d54601836c3e1a262b0bb0f3dea0c0a881ad3/samples/bridge/D5_s6_01.wav">Original WAV on GitHub ↗</a>
+</footer>
+<script src="../audio-engine.js"></script>
+<script src="../instruments/electric-lead.js"></script>
+<script src="spectrum.js?v=4"></script>
+<script src="compare.js?v=5"></script>
+</body>
+</html>

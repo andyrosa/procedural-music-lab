@@ -1069,6 +1069,229 @@ function defineDspWorkletProcessors() {
   }
 
   registerProcessor('waveguide-electric-bass-processor', WaveguideElectricBassProcessor);
+
+  // Lindroos, Penttinen & Välimäki (2011), Parametric Electric Guitar Synthesis.
+  // https://doi.org/10.1162/COMJ_a_00066 — Figs. 11–16. The article tabulates
+  // one low E. Use its pulse as a template, with positions, decay and dispersion
+  // fitted for this lead rather than claiming measured data for all six strings.
+  function leadPulse() {
+    // Table 1, with the three central taps corrected for rounding so the
+    // zeroth, first and second moments vanish after the three integrations.
+    const pulse = new Float64Array(537);
+    pulse[0] = 2.081e-6;
+    pulse[200] = 5.956e-5;
+    pulse[264] = -.46131315199888584;
+    pulse[265] = .6169129459985193;
+    pulse[268] = -.1557300259996334;
+    pulse[425] = 7.467e-5;
+    pulse[536] = -6.079e-6;
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 1; i < pulse.length; i++) pulse[i] += pulse[i - 1];
+    }
+    return pulse;
+  }
+  const PICK_PULSE = leadPulse();
+  const LEAD_OPEN_STRINGS = [40, 45, 50, 55, 59, 64];
+
+  // Second-order Thiran allpass. Each section has its own two state values.
+  class LeadDispersion {
+    constructor(delay, count) {
+      this.delay = delay * count;
+      this.a1 = -2 * (delay - 2) / (delay + 1);
+      this.a2 = (delay - 2) * (delay - 1) / ((delay + 1) * (delay + 2));
+      this.memory = new Float64Array(2 * count);
+    }
+
+    tick(x) {
+      const m = this.memory;
+      for (let i = 0; i < m.length; i += 2) {
+        const y = this.a2 * x + m[i];
+        m[i] = this.a1 * (x - y) + m[i + 1];
+        m[i + 1] = x - this.a2 * y;
+        x = y;
+      }
+      return x;
+    }
+  }
+
+  // Figs. 14 and 16. The reflected path includes fractional tuning, dispersion,
+  // and (for the pickup) the frequency-dependent loss across its aperture.
+  class LeadComb {
+    constructor(delay, pole) {
+      this.pole = pole;
+      this.lp = 0;
+      const available = Math.max(3.2, delay - pole / (1 - pole));
+      this.dispersion = new LeadDispersion(Math.min(available - 1.2, Math.max(2, 4.6 * sampleRate / 44100)), 1);
+      const rest = available - this.dispersion.delay;
+      const integer = Math.max(1, Math.floor(rest - .2));
+      this.buffer = new Float64Array(integer);
+      this.index = 0;
+      const fraction = rest - integer;
+      this.a = (1 - fraction) / (1 + fraction);
+      this.memory = 0;
+    }
+
+    tick(x) {
+      const delayed = this.buffer[this.index];
+      this.buffer[this.index] = x;
+      if (++this.index === this.buffer.length) this.index = 0;
+      const tuned = this.a * delayed + this.memory;
+      this.memory = delayed - this.a * tuned;
+      this.lp = (1 - this.pole) * this.dispersion.tick(tuned) + this.pole * this.lp;
+      return x - this.lp;
+    }
+  }
+
+  class LeadString {
+    constructor(frequency, minPeriod, maxPeriod) {
+      const stages = frequency > 330 ? 4 : 1;
+      const delay = Math.max(2, Math.min(minPeriod * .56 / stages, 4.25 * sampleRate / 44100));
+      this.dispersion = new LeadDispersion(delay, stages);
+      this.pole = clampValue(.034 * (sampleRate / 44100) ** 2 * (440 / frequency) ** 1.5, .008, .35);
+      this.offset = this.dispersion.delay + this.pole / (1 - this.pole);
+      this.line = new Float64Array(Math.ceil(maxPeriod * 1.08) + 8);
+      this.index = 0;
+      this.loss = 0;
+    }
+
+    tick(excitation, period, gain) {
+      // Fig. 15, third-order Lagrange interpolation across a moving read point.
+      // The entire loop changes pitch without re-exciting the string.
+      const b = this.line;
+      let r = this.index - (period - this.offset);
+      if (r < 0) r += b.length;
+      const i = Math.floor(r);
+      const f = r - i;
+      const left = b[i === 0 ? b.length - 1 : i - 1];
+      const right = b[(i + 1) % b.length];
+      const far = b[(i + 2) % b.length];
+      const y = (1 - f) * (2 - f) * ((1 + f) * b[i] / 2 - f * left / 6)
+        + f * (1 + f) * ((2 - f) * right / 2 - (1 - f) * far / 6);
+      this.loss = this.pole * this.loss + (1 - this.pole) * this.dispersion.tick(y);
+      const next = excitation + gain * this.loss;
+      b[this.index] = next;
+      if (++this.index === b.length) this.index = 0;
+      return next;
+    }
+  }
+
+  class LeadVoice {
+    constructor(event) {
+      const velocity = clampValue(event.velocity, 0, 1);
+      this.force = Math.min(1, velocity / .4);
+      this.random = createPrng((event.startSample ^ Math.round(event.midiNote * 1e5)) + 317);
+      const hz = clampValue(midiToHz(event.midiNote), 55, sampleRate / 24);
+      const toHz = clampValue(midiToHz(event.bendTo ?? event.midiNote), 55, sampleRate / 24);
+      const period = sampleRate / hz;
+      const shortest = sampleRate / Math.max(hz, toHz);
+      const longest = sampleRate / Math.min(hz, toHz);
+      this.vertical = new LeadString(hz, shortest, longest);
+      this.horizontal = new LeadString(hz, shortest, longest);
+      this.beating = hz / (hz + .36 + .09 * this.random());
+      this.period = period;
+      this.bend = Math.log(hz / toHz);
+      this.bendTime = Math.max(.012, event.bendSec || .065);
+      this.vibrato = clampValue(event.vibratoCents ?? 5, 0, 60);
+      this.rate = 4.95 + .46 * this.random();
+      this.start = event.startSample;
+      this.release = event.releaseSample;
+      this.end = this.release + Math.ceil(.066 * sampleRate);
+      this.level = velocity;
+      this.noiseFrames = Math.round((.023 + .003 * this.random()) * sampleRate);
+      this.noiseAlpha = 1 - Math.exp(-TWO_PI * Math.min(5200, 6 * hz) / sampleRate);
+      this.noise = 0;
+      this.pulse = 0;
+      this.pulseAlpha = 1 - (.63 * (1 - this.force)) ** (44100 / sampleRate);
+      this.pick = new LeadComb(period * clampValue((event.pluckPos ?? .2) + .012 * this.random(), .07, .46), 0);
+      // Assume twelfth position, crossing to high E above fret 17 on the B
+      // string. The pickup stays put as the fretted length changes.
+      let string = 0;
+      while (string < 5 && event.midiNote >= LEAD_OPEN_STRINGS[string + 1] + (string === 4 ? 13 : 12)) string++;
+      const pickup = (event.pickupPos ?? .10) * hz / midiToHz(LEAD_OPEN_STRINGS[string]);
+      this.pickup = new LeadComb(period * clampValue(pickup, .05, .45), .65 ** (44100 / sampleRate));
+    }
+
+    excite(frame) {
+      const n = frame - this.start;
+      if (n < this.noiseFrames) {
+        this.noise += this.noiseAlpha * (this.random() - this.noise);
+        return this.noise * .043 * n / this.noiseFrames;
+      }
+      // Resample the integrated pulse to one period of the picked note.
+      const phase = (n - this.noiseFrames) * 536 / this.period;
+      const i = Math.floor(phase);
+      const pulse = i < 536 ? PICK_PULSE[i] + (phase - i) * (PICK_PULSE[i + 1] - PICK_PULSE[i]) : 0;
+      this.pulse += this.pulseAlpha * (pulse - this.pulse);
+      return this.pulse;
+    }
+
+    tick(frame) {
+      const age = Math.max(0, (frame - this.start - this.noiseFrames) / sampleRate);
+      const fraction = Math.min(1, age / this.bendTime);
+      const bend = fraction * fraction * (3 - 2 * fraction);
+      const hand = Math.max(0, age - .22);
+      const vibrato = this.vibrato * Math.min(1, hand / .37)
+        * Math.sin(TWO_PI * this.rate * hand + .31 * Math.sin(8 * hand));
+      const cents = 8 * this.force ** 2 * Math.exp(-age * 32) + vibrato;
+      const period = this.period * Math.exp(this.bend * bend - cents * Math.LN2 / 1200);
+      // Eqs. 2 and 5. Damping relaxes after the initial pluck. Muting cuts
+      // feedback at the fret and fades the last reflected waves.
+      const t60 = 10 - (4 + 2 * this.force) * Math.exp(-age / .68);
+      const mute = Math.max(0, (frame - this.release) / sampleRate);
+      const gain = Math.exp(-Math.LN10 * 3 * period / sampleRate * (mute ? 18 : 1 / t60));
+      const input = this.pick.tick(this.excite(frame));
+      const v = this.vertical.tick(input, period, gain);
+      const h = this.horizontal.tick(input, period * this.beating, gain);
+      return this.pickup.tick(v + .1 * h) * this.level * Math.max(0, 1 - mute / .066);
+    }
+  }
+
+  class ElectricLeadProcessor extends AudioWorkletProcessor {
+    constructor() {
+      super();
+      this.pending = [];
+      this.voices = [];
+      this.port.onmessage = ({ data }) => {
+        if (data.type === 'noteOn') {
+          const voice = new LeadVoice(data);
+          let i = this.pending.length;
+          while (i && this.pending[i - 1].start > voice.start) i--;
+          this.pending.splice(i, 0, voice);
+        } else if (data.type === 'reset') {
+          this.voices.length = this.pending.length = 0;
+        } else if (data.type === 'sync') {
+          this.port.postMessage({ type: 'synced' });
+        }
+      };
+    }
+
+    process(inputs, outputs) {
+      const [left, right] = outputs[0];
+      if (!left || (!this.voices.length && (!this.pending.length || this.pending[0].start >= currentFrame + left.length))) return true;
+      for (let i = 0; i < left.length; i++) {
+        const frame = currentFrame + i;
+        while (this.pending.length && this.pending[0].start <= frame) {
+          if (this.voices.length >= 12) this.voices.shift();
+          this.voices.push(this.pending.shift());
+        }
+        let mix = 0;
+        let active = 0;
+        for (let j = 0; j < this.voices.length; j++) {
+          const voice = this.voices[j];
+          if (frame < voice.end) {
+            this.voices[active++] = voice;
+            mix += voice.tick(frame);
+          }
+        }
+        this.voices.length = active;
+        left[i] = mix;
+        if (right) right[i] = mix;
+      }
+      return true;
+    }
+  }
+
+  registerProcessor('waveguide-electric-lead-processor', ElectricLeadProcessor);
 }
 
 if (typeof registerProcessor === 'function') {
