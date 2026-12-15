@@ -2004,14 +2004,14 @@
         songTableBody.appendChild(fragment);
       }
 
-      function getResourceByteSize(scriptSuffix) {
+      function getResourceByteSize(scriptUrl) {
         if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
           return 0;
         }
         const entries = performance.getEntriesByType('resource');
         for (let entryIndex = entries.length - 1; entryIndex >= 0; entryIndex--) {
           const entry = entries[entryIndex];
-          if (entry.name && entry.name.endsWith(scriptSuffix) && entry.decodedBodySize > 0) {
+          if (entry.name === scriptUrl && entry.decodedBodySize > 0) {
             return entry.decodedBodySize;
           }
         }
@@ -2110,10 +2110,7 @@
             continue;
           }
           const scriptPath = songScriptUrls[songIndex] || ('songs/' + song.id + '.js');
-          const resourceSuffix = scriptPath.startsWith('http://') || scriptPath.startsWith('https://') || scriptPath.startsWith('file://')
-            ? new URL(scriptPath).pathname
-            : ('/' + scriptPath);
-          const cachedBytes = getResourceByteSize(resourceSuffix);
+          const cachedBytes = getResourceByteSize(new URL(scriptPath, window.location.href).href);
           if (cachedBytes > 0) {
             const kbValue = cachedBytes / BYTES_PER_KB;
             sizesKb[songIndex] = kbValue;
@@ -2637,6 +2634,17 @@
         return null;
       }
 
+      // Give the Lab's own catalog and scores fresh browser and CDN cache keys.
+      // Keep these keys out of share links, external sources and file:// paths.
+      const labSongsRoot = new URL('./songs/', window.location.href).href;
+      function songRequestUrl(path, base = window.location.href) {
+        const url = new URL(path, base);
+        if ((url.protocol === 'https:' || url.protocol === 'http:') && url.href.startsWith(labSongsRoot)) {
+          url.searchParams.set('_lab', Date.now());
+        }
+        return url.href;
+      }
+
       async function loadCatalogFromUrl(targetPath, updateHistory, runAutoPlay) {
         const cleanPath = (targetPath || '').trim() || DEFAULT_CATALOG_PATH;
         const isDefault = cleanPath === DEFAULT_CATALOG_PATH;
@@ -2652,13 +2660,13 @@
           updateUrlQuery({ catalog: activeCatalogParam });
         }
         try {
-          const catalogUrl = new URL(cleanPath, window.location.href);
+          const catalogUrl = songRequestUrl(cleanPath);
           let catalogText = null;
           if (isDefault && localLab) {
-            const catalog = await fetchAndLoadJsBlob(catalogUrl.href, { cache: 'no-store' });
+            const catalog = await fetchAndLoadJsBlob(catalogUrl, { cache: 'no-store' });
             catalogText = catalog.scriptText;
           } else {
-            await loadScript(catalogUrl.href);
+            await loadScript(catalogUrl);
           }
           if (!Array.isArray(window.MUSIC_LAB_CATALOG)) {
             throw new Error('Catalog did not define window.MUSIC_LAB_CATALOG: ' + cleanPath);
@@ -2666,7 +2674,7 @@
           for (let entryIndex = 0; entryIndex < window.MUSIC_LAB_CATALOG.length; entryIndex++) {
             const spec = normalizeCatalogEntry(window.MUSIC_LAB_CATALOG[entryIndex]);
             if (!spec) continue;
-            const resolvedUrl = new URL(spec.path, catalogUrl).href;
+            const resolvedUrl = songRequestUrl(spec.path, catalogUrl);
             songScriptUrls.push(resolvedUrl);
             songShareUrls.push(null);
             songFileSizesBytes.push(null);
@@ -2721,7 +2729,7 @@
           updateUrlQuery({ song: spec.shareUrl });
         }
         try {
-          const loaded = await fetchAndLoadJsBlob(spec.fetchUrl);
+          const loaded = await fetchAndLoadJsBlob(songRequestUrl(spec.fetchUrl));
           songScriptUrls.push(loaded.blobUrl);
           songShareUrls.push(spec.shareUrl);
           songFileSizesBytes.push(loaded.byteSize);

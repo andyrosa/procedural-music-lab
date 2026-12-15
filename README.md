@@ -27,6 +27,8 @@ Three song sources are supported from the topbar and URL parameters:
 - Local folder on disk: click `Folder...` to load every `.js` song file in a local directory without requiring a `catalog.js` file (export with `Download MP3` or `Download Sheet`; `Copy link` is disabled for local folders because browsers hide local paths).
 - Public GitHub or direct `.js` URL: enter `owner/repo/songs`, `https://github.com/owner/repo/tree/main/songs`, or a single `.js` file URL in `Source` and click `Load`, or open `?gh=owner/repo/songs` or `?song=<url>` directly; `Copy link` copies a self-contained `?song=<url>` link with no `catalog.js` required.
 
+On each visit or refresh over HTTP or HTTPS, the Lab adds a fresh `_lab` query parameter to requests under its own `songs/` directory, including the catalog. Shared links stay unchanged. On localhost, an idle tab also checks for catalog changes every five seconds.
+
 Clicking `Loop` on a track highlights that row, enables the seek, `BPM`, and `Pitch` sliders, shows the song title, current bar number, and section in the top-right status area, and starts stereo playback. Bar numbers match the sheet music.
 
 Platform and launch limits:

@@ -8,6 +8,6 @@
     'electric-bass-smoke-test.js',
     'accidental-sick-bass.js',
     'rock-drum-kit-smoke-test.js',
-    'shout-procedural-mix.js',
+    'shout-drowned-bells.js',
   ];
 }(typeof window !== 'undefined' ? window : globalThis));
