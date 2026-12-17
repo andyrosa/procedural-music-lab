@@ -25,19 +25,19 @@ By default the page loads `songs/catalog.js` next to `index.html` and displays `
 Three song sources are supported from the topbar and URL parameters:
 
 - Same path as `index.html`: default `songs/catalog.js` (or `?catalog=<path>`).
-- Local folder on disk: click `Folder...` to load every `.js` song file in a local directory without requiring a `catalog.js` file (export with `Download MP3` or `Download Sheet`; `Copy link` is disabled for local folders because browsers hide local paths).
+- Local folder on disk: click `Folder...` to load every `.js` song file in a local directory without requiring a `catalog.js` file (export the MP3 or the sheet from the `Share` menu; `Copy link` is disabled for local folders because browsers hide local paths).
 - Public GitHub or direct `.js` URL: enter `owner/repo/songs`, `https://github.com/owner/repo/tree/main/songs`, or a single `.js` file URL in `Source` and click `Load`, or open `?gh=owner/repo/songs` or `?song=<url>` directly; `Copy link` copies a self-contained `?song=<url>` link with no `catalog.js` required.
 
 On each visit or refresh over HTTP or HTTPS, the Lab adds a fresh `_lab` query parameter to requests under its own `songs/` directory, including the catalog. Shared links stay unchanged. On localhost, an idle tab also checks for catalog changes every five seconds.
 
 Clicking `Loop` on a track highlights that row, enables the seek, `BPM`, and `Pitch` sliders, shows the song title, current bar number, and section in the top-right status area, and starts stereo playback. Bar numbers match the sheet music.
 
-`Share` > `Open Performance` replaces the song list with the performance, and `Song list` returns to it.
+`Open` in the `Performance` row of the `Share` menu replaces the song list with the performance, and `Song list` returns to it.
 [performance-view.js](performance-view.js) draws the band on a canvas from the song's notes, so each strike, strum, and key press happens at the time of its note.
 Each performer's look is random: a 1 in 2 chance of being Black, a 1 in 2 chance of being a woman, and a 1 in 3 chance of big hair; each man also has a 1 in 3 chance of a beard and a 1 in 3 chance of a mustache.
 The song's `id` seeds the random numbers, so a song shows the same band to everyone who opens its link.
 The `Camera` buttons select a whole-stage camera (`Front`, `Left`, `Right`, `Overhead`, `Behind`, or `Orbit`), a close-up of one performer, or `Director`, the default, which cuts between stage cameras and performers every two bars.
-`Copy performance link` copies a `?song=<Title-or-URL>&view=performance&cam=<camera>` link that opens the performance with the selected camera and instrument mutes.
+`Copy performance link`, or `Copy link` in the `Performance` row of the `Share` menu, copies a `?song=<Title-or-URL>&view=performance&cam=<camera>` link that opens the performance with the selected camera and instrument mutes.
 
 Platform and launch limits:
 
@@ -52,7 +52,7 @@ Result and export limits:
 - `LUFS-I`, `LUFS-M`, and `Power` values come from cached `metrics` stored in each `songs/<id>.js` file and verified against hashes of `audio-engine.js`, `dsp-worklet.js`, and the song definition with its resolved instrument presets; if any of them changes without re-measuring, those cells display `Stale`.
 - Cell colors in `BPM`, `Length`, `KB`, `LUFS-I`, and `LUFS-M` mark distance from the catalog median (blue is below the median band, white is within the band, and orange is above the band), not pass/fail limits.
 - Each `Power` chart has one stacked bar per bar of the track, from start to end, and stacks, in each bar, the power of the lows below 250 Hz (blue), the mids from 250 Hz to 4 kHz (green), and the highs above 4 kHz (red), over a 48 dB range below the track's loudest band in any bar, so the chart shows how the track's energy and tonal balance change over time rather than its loudness relative to other tracks.
-- The `BPM` and `Pitch` sliders alter live playback only; `Download MP3` (client-side 44.1 kHz, 192 kbps encoding via `lame.min.js`) and `Download Sheet` render at the song's nominal tempo and pitch, while `Download MP3` applies the track's selected instrument mutes from the `Inst` menu.
+- The `BPM` and `Pitch` sliders alter live playback only; `Download MP3` (client-side 44.1 kHz, 192 kbps encoding via `lame.min.js`) and the sheet's `Download` render at the song's nominal tempo and pitch, while `Download MP3` applies the track's selected instrument mutes from the `Inst` menu.
 
 ## Updating Cached Metrics
 

@@ -468,9 +468,9 @@
     .share-menu {
       position: fixed;
       z-index: 1000;
-      display: flex;
-      flex-direction: column;
-      min-width: 120px;
+      display: grid;
+      grid-template-columns: repeat(4, max-content);
+      align-items: center;
       padding: 4px;
       gap: 2px;
       background: var(--panel);
@@ -483,16 +483,41 @@
       display: none;
     }
 
+    /* The menu's grid lays out the cells of every row, so that each action has one column in all rows. */
+    .share-menu-row {
+      display: contents;
+    }
+
+    .share-menu-name {
+      grid-column: 1;
+      color: var(--muted);
+      font-size: 12px;
+      padding: 5px 9px;
+    }
+
+    .share-menu-open {
+      grid-column: 2;
+    }
+
+    .share-menu-copy {
+      grid-column: 3;
+    }
+
+    .share-menu-download {
+      grid-column: 4;
+    }
+
     .share-menu button,
     .share-menu a {
       display: block;
-      width: 100%;
       text-align: left;
       border: 1px solid transparent;
       border-radius: 4px;
       background: transparent;
       color: var(--text);
+      font-family: inherit;
       font-size: 12px;
+      line-height: 1.5;
       font-weight: 500;
       text-decoration: none;
       padding: 5px 9px;
@@ -808,8 +833,6 @@
         display: flex;
         align-items: center;
         min-height: 36px;
-        padding: 6px 12px;
-        font-size: 13px;
       }
 
       .topbar-transport button,
@@ -1159,12 +1182,21 @@
   </div>
 
   <div id="shareMenu" class="share-menu is-hidden" role="menu">
-    <button type="button" id="shareMenuLink" role="menuitem">Copy link</button>
-    <button type="button" id="shareMenuMp3" role="menuitem">Download MP3</button>
-    <a id="shareMenuOpenSheet" role="menuitem" href="index.html?view=sheet" target="_blank" rel="noopener">Open Sheet</a>
-    <button type="button" id="shareMenuSheet" role="menuitem">Download Sheet</button>
-    <button type="button" id="shareMenuPerformanceLink" role="menuitem">Copy performance link</button>
-    <button type="button" id="shareMenuOpenPerformance" role="menuitem">Open Performance</button>
+    <div class="share-menu-row" role="group" aria-labelledby="shareMenuSongName">
+      <span id="shareMenuSongName" class="share-menu-name">Song</span>
+      <button type="button" id="shareMenuLink" class="share-menu-copy" role="menuitem">Copy link</button>
+      <button type="button" id="shareMenuMp3" class="share-menu-download" role="menuitem">Download MP3</button>
+    </div>
+    <div class="share-menu-row" role="group" aria-labelledby="shareMenuSheetName">
+      <span id="shareMenuSheetName" class="share-menu-name">Sheet</span>
+      <a id="shareMenuOpenSheet" class="share-menu-open" role="menuitem" href="index.html?view=sheet" target="_blank" rel="noopener">Open</a>
+      <button type="button" id="shareMenuSheet" class="share-menu-download" role="menuitem">Download</button>
+    </div>
+    <div class="share-menu-row" role="group" aria-labelledby="shareMenuPerformanceName">
+      <span id="shareMenuPerformanceName" class="share-menu-name">Performance</span>
+      <button type="button" id="shareMenuOpenPerformance" class="share-menu-open" role="menuitem">Open</button>
+      <button type="button" id="shareMenuPerformanceLink" class="share-menu-copy" role="menuitem">Copy link</button>
+    </div>
   </div>
 
   <div id="instMenu" class="inst-menu is-hidden" role="dialog" aria-label="Toggle instruments">
@@ -1696,7 +1728,7 @@
 
       function copyLink(urlText, feedbackButton, idleLabel) {
         if (!urlText) {
-          showError('Cannot copy a share link for a local folder. Use Open Sheet, Open Performance, Download MP3, Download Sheet, or load from a public GitHub repo.');
+          showError('Cannot copy a share link for a local folder. Open the sheet or the performance, download the MP3 or the sheet, or load the songs from a public GitHub repo.');
           return;
         }
         const copyPromise = (navigator.clipboard && typeof navigator.clipboard.writeText === 'function')
@@ -1827,7 +1859,7 @@
           activeBlobUrls.push(objectUrl);
           const openedWindow = window.open(objectUrl, '_blank', 'noopener');
           if (!openedWindow) {
-            showError('Browser blocked opening the sheet music tab. Allow pop-ups or use Download Sheet.');
+            showError('Browser blocked opening the sheet music tab. Allow pop-ups or download the sheet.');
           }
         } catch (sheetError) {
           showError('Sheet open failed: ' + (sheetError && sheetError.message ? sheetError.message : String(sheetError)));
