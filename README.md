@@ -37,6 +37,7 @@ Clicking `Loop` on a track highlights that row, enables the seek, `BPM`, and `Pi
 Each performer's look is random: a 1 in 2 chance of being Black, a 1 in 2 chance of being a woman, and a 1 in 3 chance of big hair; each man also has a 1 in 3 chance of a beard and a 1 in 3 chance of a mustache.
 The song's `id` seeds the random numbers, so a song shows the same band to everyone who opens its link.
 The `Camera` buttons select a whole-stage camera (`Front`, `Left`, `Right`, `Overhead`, `Behind`, or `Orbit`), a close-up of one performer, or `Director`, the default, which cuts between stage cameras and performers every two bars.
+`Score` shows and hides the sheet music of the bar that is playing and the next bar, under the stage; it shows the instruments of the performer in the live close-up, or every instrument during a stage camera, and highlights the playing bar.
 `Copy performance link`, or `Copy link` in the `Performance` row of the `Share` menu, copies a `?song=<Title-or-URL>&view=performance&cam=<camera>` link that opens the performance with the selected camera and instrument mutes.
 
 Platform and launch limits:

@@ -125,6 +125,30 @@
   };
   const KICK_PEDAL = [0.1, 0.04, 0.46];
 
+  // What a percussionist plays, apart from shakers and claps, which need no stand. at: the top center of a drum or
+  // wooden piece, or the top corner of the triangle.
+  // beater: from the hand to the tip of the beater that it holds. A piece without a beater is played by hand.
+  const PERCUSSION_PIECES = {
+    conga: { radius: 0.16, depth: 0.5, beater: null },
+    bongo: { radius: 0.11, depth: 0.17, beater: null },
+    block: { halfWidth: 0.12, halfLength: 0.06, depth: 0.09, beater: [0, -0.09, 0.2] },
+    clave: { halfWidth: 0.13, radius: 0.028, beater: [0, -0.09, 0.2] },
+    triangle: { halfWidth: 0.13, depth: 0.225, beater: [-0.06, 0.1, 0.14] },
+  };
+  const PERCUSSION_SPACING = 0.36;
+  const PERCUSSION_TOP_Y = 0.86;
+  const TRIANGLE_TOP_Y = 1.36;
+  // Keeps the triangle beside the player's head and chest instead of in front of them.
+  const TRIANGLE_SIDE_SHIFT = 0.14;
+  // An agogo player holds the bells' handle in the left hand and strikes with a stick in the right hand. apex: the
+  // narrow end of a bell, relative to the grip. beater: from the right hand to the tip of the stick.
+  const AGOGO = {
+    grip: [0.14, 1.02, 0.34],
+    beater: [0.2, 0.03, 0.05],
+    high: { apex: [0.035, 0.07, 0], axis: [0.3, 1, 0], length: 0.13, mouthRadius: 0.032 },
+    low: { apex: [-0.035, 0.07, 0], axis: [-0.3, 1, 0], length: 0.17, mouthRadius: 0.042 },
+  };
+
   function clamp(value, low, high) {
     return Math.max(low, Math.min(high, value));
   }
@@ -205,13 +229,14 @@
     const name = instrument.name.toLowerCase();
     const sourceType = instrument.sourceType;
     const isPitched = instrument.notes.some(function (note) { return note.midi !== null; });
-    if (/shaker|tamb|clap|conga|bongo|block|frame|talking|surdo|clave|guiro|skin/.test(name)) { return 'percussion'; }
+    if (/shaker|tamb|clap|conga|bongo|block|frame|talking|surdo|clave|guiro|skin|agogo/.test(name)) { return 'percussion'; }
     if (/bass(?!drum)|808/.test(name)) { return 'bass'; }
     if (/marimba|vibra|xylo|glock|mallet/.test(name)) { return 'mallet'; }
     if (/kick|snare|hat|crash|ride|cymbal|rim|brush|cowbell|drum|tom(?!b)/.test(name)) { return 'drums'; }
     if (/voice|vocal|vox|choir|sing|whistle/.test(name)) { return 'vocal'; }
     if (/horn|brass|trumpet|trombone|sax|flute/.test(name)) { return 'horn'; }
-    if (/bell|chime/.test(name)) { return 'mallet'; }
+    // A bell without notes has no place on a mallet instrument's keys, so it is a percussionist's agogo bell.
+    if (/bell|chime/.test(name)) { return isPitched ? 'mallet' : 'percussion'; }
     if (sourceType === 'bankPiano' || /grand/.test(name)) { return 'piano'; }
     if (/piano|organ|rhodes|clav|synth|pad|arp|keys/.test(name)) { return 'keys'; }
     if (/guitar|banjo|kora|steel|twang|ukulele|mandolin/.test(name)) { return 'guitar'; }
@@ -240,6 +265,16 @@
     if (/hi.*tom/.test(name)) { return 'highTom'; }
     if (/tom/.test(name)) { return 'midTom'; }
     return 'snare';
+  }
+
+  function percussionPieceFor(instrumentName) {
+    const name = instrumentName.toLowerCase();
+    if (/agogo|bell/.test(name)) { return 'agogo'; }
+    if (/triang/.test(name)) { return 'triangle'; }
+    if (/bongo/.test(name)) { return 'bongo'; }
+    if (/block|wood/.test(name)) { return 'block'; }
+    if (/clave/.test(name)) { return 'clave'; }
+    return 'conga';
   }
 
   function occupiedSteps(instrument) {
@@ -303,7 +338,9 @@
     const performers = [];
     instruments.forEach(function (instrument) {
       const kind = classifyInstrument(instrument);
-      const style = kind === 'guitar' ? guitarStyle(instrument) : kind;
+      // An agogo player needs both hands for the bells, so an agogo gets a percussionist of its own.
+      const isAgogo = kind === 'percussion' && percussionPieceFor(instrument.name) === 'agogo';
+      const style = kind === 'guitar' ? guitarStyle(instrument) : (isAgogo ? 'agogo' : kind);
       const steps = occupiedSteps(instrument);
       let performer = performers.find(function (candidate) {
         return candidate.kind === kind && candidate.style === style && canShare(candidate, instrument, steps);
@@ -544,12 +581,48 @@
     performer.hands = assignHands(handHits, stepSeconds);
   }
 
+  function agogoBellPoint(bell, alongLength, outward) {
+    const axis = normalize(bell.axis);
+    const side = normalize(cross(axis, [0, 0, 1]));
+    return add(add(add(AGOGO.grip, bell.apex), scale(axis, alongLength)), scale(side, outward));
+  }
+
+  // The bell is the low one when its instrument's name contains "low", such as lowBell.
+  function choreographAgogo(performer, notes, stepSeconds) {
+    performer.agogoHits = { high: [], low: [] };
+    const hits = notes.map(function (note) {
+      const bellName = /low/i.test(note.instrument) ? 'low' : 'high';
+      const bell = AGOGO[bellName];
+      const strikePoint = agogoBellPoint(bell, bell.length * 0.85, -bell.mouthRadius * Math.sign(bell.axis[0]));
+      const hit = makeHit(note, subtract(strikePoint, AGOGO.beater), { beater: AGOGO.beater, liftAxis: [-0.6, 0.6, 0] });
+      performer.agogoHits[bellName].push(hit);
+      return hit;
+    });
+    performer.hands = [hits, []];
+  }
+
   function choreographPercussion(performer, notes, stepSeconds) {
-    const drumNames = performer.instruments.map(function (instrument) { return instrument.name; })
+    if (performer.style === 'agogo') {
+      choreographAgogo(performer, notes, stepSeconds);
+      return;
+    }
+    const pieceNames = performer.instruments.map(function (instrument) { return instrument.name; })
       .filter(function (name) { return !/shaker|tamb|clap/i.test(name); });
-    performer.congas = drumNames.map(function (name, drumIndex) {
-      const offset = drumIndex - (drumNames.length - 1) / 2;
-      return { name: name, at: [offset * 0.36, 0.86, 0.46 - Math.abs(offset) * 0.06], radius: 0.16, depth: 0.5, hits: [] };
+    const triangleNames = pieceNames.filter(function (name) { return percussionPieceFor(name) === 'triangle'; });
+    const otherNames = pieceNames.filter(function (name) { return !triangleNames.includes(name); });
+    // Open, short, and muted strokes are separate sounds of one triangle. It hangs at the end of the row, because
+    // assignHands gives the outermost of three simultaneous hits a hand, and the shaker is at the other end.
+    const soundsByPiece = otherNames.map(function (name) { return [name]; }).concat(triangleNames.length > 0 ? [triangleNames] : []);
+    performer.pieces = soundsByPiece.map(function (soundNames, pieceIndex) {
+      const shape = percussionPieceFor(soundNames[0]);
+      const offset = pieceIndex - (soundsByPiece.length - 1) / 2;
+      const isTriangle = shape === 'triangle';
+      const at = [
+        offset * PERCUSSION_SPACING + (isTriangle ? TRIANGLE_SIDE_SHIFT : 0),
+        isTriangle ? TRIANGLE_TOP_Y : PERCUSSION_TOP_Y,
+        0.46 - Math.abs(offset) * 0.06,
+      ];
+      return { soundNames: soundNames, shape: shape, at: at, hits: [] };
     });
     const hits = [];
     notes.forEach(function (note) {
@@ -562,9 +635,15 @@
         hits.push(makeHit(note, [-0.36, 1.22, 0.36], { liftAxis: [0, 0.4, 0.8], isShaker: true }));
         return;
       }
-      const conga = performer.congas.find(function (candidate) { return candidate.name === note.instrument; });
-      const hit = makeHit(note, add(conga.at, [0, 0.03, -0.04]), {});
-      conga.hits.push(hit);
+      const piece = performer.pieces.find(function (candidate) { return candidate.soundNames.includes(note.instrument); });
+      const size = PERCUSSION_PIECES[piece.shape];
+      const isTriangle = piece.shape === 'triangle';
+      const strikePoint = add(piece.at, isTriangle ? [0, -size.depth, 0] : [0, 0.03, size.beater ? 0 : -0.04]);
+      const hit = makeHit(note, size.beater ? subtract(strikePoint, size.beater) : strikePoint, {
+        beater: size.beater,
+        liftAxis: isTriangle ? [0.3, -0.6, -0.4] : [0, 1, 0],
+      });
+      piece.hits.push(hit);
       hits.push(hit);
     });
     performer.hands = assignHands(hits, stepSeconds);
@@ -1016,22 +1095,85 @@
     drawFigure(group, group, performer, pose);
   }
 
-  function drawPercussionist(group, performer, clock) {
-    performer.congas.forEach(function (conga) {
-      const flash = flashLevel(conga.hits, clock);
-      [-1, 1].forEach(function (side) {
-        const legFoot = [conga.at[0] + side * 0.14, 0.02, conga.at[2]];
-        group.line([legFoot, add(conga.at, [side * 0.08, -conga.depth, 0])], 0.02, COLOR_METAL, null, -0.05);
-      });
-      drawCylinder(group, conga.at, [0, 1, 0], conga.radius, conga.depth, performer.color, mixColor(COLOR_DRUM_HEAD, performer.color, 0.75 * flash));
+  function drawHangingTriangle(group, piece, size, flash, clock) {
+    const poleX = piece.at[0] + size.halfWidth + 0.08;
+    const hook = add(piece.at, [0, 0.09, 0]);
+    group.line([[poleX, 0.02, piece.at[2]], [poleX, hook[1], piece.at[2]], hook], 0.02, COLOR_METAL, null, -0.05);
+    group.line([hook, piece.at], 0.006, COLOR_DRUM_HEAD, null, 0);
+    const swing = 0.2 * flash * Math.sin(clock.step * clock.stepSeconds * 40);
+    function corner(offsetX, offsetY) { return add(piece.at, [offsetX, offsetY, offsetY * swing]); }
+    // The rod is one bent piece of metal whose ends do not meet, so one bottom corner stays open.
+    const rod = [
+      corner(-size.halfWidth * 0.88, -size.depth * 0.88),
+      corner(0, 0),
+      corner(size.halfWidth, -size.depth),
+      corner(-size.halfWidth * 0.8, -size.depth),
+    ];
+    group.line(rod, 0.02, mixColor(COLOR_METAL, COLOR_HIT_FLASH, 0.35 + 0.65 * flash), COLOR_OUTLINE, 0);
+  }
+
+  function drawPercussionPiece(group, piece, performer, clock) {
+    const size = PERCUSSION_PIECES[piece.shape];
+    const flash = flashLevel(piece.hits, clock);
+    if (piece.shape === 'triangle') {
+      drawHangingTriangle(group, piece, size, flash, clock);
+      return;
+    }
+    const woodColor = mixColor(COLOR_WOOD, COLOR_HIT_FLASH, 0.6 * flash);
+    if (piece.shape === 'block' || piece.shape === 'clave') {
+      group.line([[piece.at[0], 0.02, piece.at[2]], add(piece.at, [0, -0.05, 0])], 0.02, COLOR_METAL, null, -0.05);
+    }
+    if (piece.shape === 'block') {
+      drawBox(group, add(piece.at, [-size.halfWidth, -size.depth, -size.halfLength]), add(piece.at, [size.halfWidth, 0, size.halfLength]),
+        COLOR_WOOD, woodColor, 0);
+      return;
+    }
+    if (piece.shape === 'clave') {
+      drawCylinder(group, add(piece.at, [size.halfWidth, -size.radius, 0]), [1, 0, 0], size.radius, 2 * size.halfWidth, woodColor, COLOR_WOOD);
+      return;
+    }
+    [-1, 1].forEach(function (side) {
+      const legFoot = [piece.at[0] + side * 0.14, 0.02, piece.at[2]];
+      group.line([legFoot, add(piece.at, [side * size.radius / 2, -size.depth, 0])], 0.02, COLOR_METAL, null, -0.05);
     });
+    drawCylinder(group, piece.at, [0, 1, 0], size.radius, size.depth, performer.color, mixColor(COLOR_DRUM_HEAD, performer.color, 0.75 * flash));
+  }
+
+  function drawAgogo(group, performer, clock) {
+    const apexes = ['high', 'low'].map(function (bellName) {
+      const bell = AGOGO[bellName];
+      const flash = flashLevel(performer.agogoHits[bellName], clock);
+      const axis = normalize(bell.axis);
+      const apex = add(AGOGO.grip, bell.apex);
+      const mouth = circlePoints(agogoBellPoint(bell, bell.length, 0), bell.mouthRadius, axis, 16);
+      const narrowEnd = circlePoints(apex, bell.mouthRadius * 0.3, axis, 16);
+      group.prism(mouth, narrowEnd, mixColor(COLOR_METAL, COLOR_HIT_FLASH, flash), COLOR_OUTLINE, 0.02);
+      return apex;
+    });
+    group.line([apexes[0], add(AGOGO.grip, [0, 0.03, 0]), apexes[1]], 0.012, COLOR_METAL, null, 0.02);
+    group.line([AGOGO.grip, add(AGOGO.grip, [0, -0.06, 0])], 0.018, COLOR_METAL, null, 0.02);
+  }
+
+  function drawPercussionist(group, performer, clock) {
+    if (performer.style === 'agogo') {
+      drawAgogo(group, performer, clock);
+    } else {
+      performer.pieces.forEach(function (piece) { drawPercussionPiece(group, piece, performer, clock); });
+    }
     const pose = bodyPose(performer, clock, STANDING_HIP_Y, 0);
     pose.armBias = ARM_BIAS_OVER_SURFACE;
     pose.hands = [-1, 1].map(function (side, handIndex) {
+      if (performer.style === 'agogo' && handIndex === 1) {
+        return AGOGO.grip;
+      }
       const motion = handMotion(performer.hands[handIndex], clock, [side * 0.24, 1.0, 0.24], 0.17, 0.05);
       const hand = add(motion.base, motion.offset);
       if (motion.hit && motion.hit.isShaker) {
         group.ball(add(hand, [0, 0.03, 0.05]), 0.06, performer.color, COLOR_OUTLINE, 0.03);
+      }
+      if (motion.hit && motion.hit.beater) {
+        const isMetalBeater = motion.hit.beater === PERCUSSION_PIECES.triangle.beater;
+        group.line([hand, add(hand, motion.hit.beater)], 0.016, isMetalBeater ? COLOR_METAL : COLOR_STICK, null, ARM_BIAS_OVER_SURFACE);
       }
       return hand;
     });
@@ -1366,6 +1508,7 @@
   // options.canvas: the canvas element to draw on.
   // options.getPlayback(): returns { started, loops, elapsedSteps, stepSeconds }.
   // options.onLiveCameraChange(cameraId): reports which camera the picture comes from.
+  // options.onLiveBarChange(barIndex): reports the bar, counted from 0, that the picture shows.
   function createPerformanceView(options) {
     const canvas = options.canvas;
     const context = canvas.getContext('2d');
@@ -1377,6 +1520,7 @@
     let directorShots = [];
     let cameraId = DEFAULT_CAMERA;
     let liveCameraId = '';
+    let liveBarIndex = -1;
     let moveFromShot = null;
     let moveStartMs = 0;
     let lastShot = null;
@@ -1412,16 +1556,17 @@
         cameraId = DEFAULT_CAMERA;
       }
       liveCameraId = '';
+      liveBarIndex = -1;
       lastShot = null;
       moveFromShot = null;
     }
 
     function getCameras() {
       return STAGE_CAMERAS.map(function (camera) {
-        return { id: camera.id, label: camera.label, title: camera.title, color: null };
+        return { id: camera.id, label: camera.label, title: camera.title, color: null, instrumentNames: null };
       }).concat(performers.map(function (performer) {
-        const names = performer.instruments.map(function (instrument) { return instrument.name; }).join(', ');
-        return { id: performer.id, label: performer.label, title: 'Close-up: ' + names, color: performer.color };
+        const names = performer.instruments.map(function (instrument) { return instrument.name; });
+        return { id: performer.id, label: performer.label, title: 'Close-up: ' + names.join(', '), color: performer.color, instrumentNames: names };
       }));
     }
 
@@ -1534,6 +1679,11 @@
         return;
       }
       const clock = readClock();
+      const barIndex = Math.floor(clock.step / STEPS_PER_BAR);
+      if (barIndex !== liveBarIndex) {
+        liveBarIndex = barIndex;
+        options.onLiveBarChange(liveBarIndex);
+      }
       lastShot = chooseShot(clock, nowMs);
       const camera = createProjector(lastShot, canvas.width, canvas.height);
       context.lineCap = 'round';

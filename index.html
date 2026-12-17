@@ -737,6 +737,80 @@
       display: none;
     }
 
+    /* The engine's sheet music is black on white, as in the printable sheet. */
+    .performance-score {
+      flex: 0 0 auto;
+      max-height: 40vh;
+      overflow: auto;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #ffffff;
+      color: #111111;
+    }
+
+    .performance-score.is-hidden {
+      display: none;
+    }
+
+    .performance-score .sheet-system {
+      max-width: 820px;
+    }
+
+    .performance-score .bar-header {
+      display: grid;
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: #f5f8fa;
+      border-block: 1px solid #cbd6dc;
+      font: 12px/1.4 system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .performance-score .instrument-heading {
+      align-self: center;
+      text-align: center;
+      font-weight: 600;
+      color: #465762;
+    }
+
+    .performance-score .bar-heading {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0 8px;
+      border-left: 1px solid #cbd6dc;
+      padding: 4px 8px;
+    }
+
+    /* The first bar is the one playing. */
+    .performance-score .bar-heading:nth-child(2) {
+      background: #d8ecff;
+    }
+
+    .performance-score .bar-number {
+      color: #465762;
+    }
+
+    .performance-score .bar-time {
+      flex-basis: 100%;
+      font-size: 16px;
+      font-weight: 700;
+      color: #12536c;
+    }
+
+    .performance-score .system-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .performance-score .performance-score-silence {
+      margin: 4px 0;
+      font: 13px system-ui, sans-serif;
+    }
+
     @media (max-width: 720px) {
       body {
         padding: 10px;
@@ -1149,6 +1223,7 @@
       <div class="performance-bar">
         <div id="performanceCameras" class="performance-cameras" role="group" aria-label="Camera"></div>
         <div class="performance-actions">
+          <button type="button" id="performanceScoreBtn" aria-pressed="false" title="Show the sheet music of the current and next bar for the performer in the close-up, or for the whole band">Score</button>
           <button type="button" id="performanceCopyLinkBtn" title="Copy a link to this performance and camera">Copy performance link</button>
           <button type="button" id="performanceCloseBtn">Song list</button>
         </div>
@@ -1157,6 +1232,7 @@
         <canvas id="performanceCanvas" role="img"></canvas>
         <button type="button" id="performancePrompt" class="performance-prompt primary is-hidden">Click or press a key to start</button>
       </div>
+      <div id="performanceScore" class="performance-score is-hidden" aria-live="off"></div>
     </section>
 
     <div class="table-wrap">
@@ -1236,6 +1312,7 @@
       const VIEW_MODE_SHEET = 'sheet';
       const VIEW_MODE_PERFORMANCE = 'performance';
       const CAMERA_PARAM = 'cam';
+      const STEPS_PER_BAR = 16;
       const AUTOPLAY_CHECK_DELAY_MS = 120;
       const START_PROMPT_TEXT = 'Click or press a key to start';
       const audioEngine = window.AudioEngine;
@@ -1301,6 +1378,8 @@
       const performanceCanvas = document.getElementById('performanceCanvas');
       const performancePrompt = document.getElementById('performancePrompt');
       const performanceCopyLinkBtn = document.getElementById('performanceCopyLinkBtn');
+      const performanceScoreBtn = document.getElementById('performanceScoreBtn');
+      const performanceScore = document.getElementById('performanceScore');
       const performanceCloseBtn = document.getElementById('performanceCloseBtn');
       const instMenu = document.getElementById('instMenu');
       const instMenuRestart = document.getElementById('instMenuRestart');
@@ -1338,6 +1417,8 @@
       let isAwaitingStartGesture = false;
       let isPerformanceViewOpen = false;
       let performanceSongIndex = -1;
+      // getSongPerformance of performanceSongIndex.
+      let performanceSong = null;
       let loadedSourceInputValue = '';
 
       function setTextIfChanged(element, nextText) {
@@ -1610,8 +1691,65 @@
             stepSeconds: stepSeconds,
           };
         },
-        onLiveCameraChange: updateCameraButtons,
+        onLiveCameraChange: function (cameraId) {
+          updateCameraButtons(cameraId);
+          scoreState.cameraId = cameraId;
+          updateScore();
+        },
+        onLiveBarChange: function (barIndex) {
+          scoreState.barIndex = barIndex;
+          updateScore();
+        },
       });
+
+      // The score follows the live camera, so the director's cuts change it too.
+      const scoreState = { isShown: false, cameraId: '', barIndex: -1, renderedKey: '' };
+
+      function updateScore() {
+        if (!scoreState.isShown || scoreState.barIndex < 0 || !performanceSong) {
+          return;
+        }
+        const totalBars = performanceSong.totalSteps / STEPS_PER_BAR;
+        const barIndexes = [scoreState.barIndex];
+        if (scoreState.barIndex + 1 < totalBars) {
+          barIndexes.push(scoreState.barIndex + 1);
+        } else if (player.getState().loop) {
+          barIndexes.push(0);
+        }
+        const camera = performanceView.getCameras().find(function (candidate) { return candidate.id === scoreState.cameraId; });
+        const instrumentNames = camera && camera.instrumentNames
+          ? camera.instrumentNames
+          : performanceSong.instruments.map(function (instrument) { return instrument.name; });
+        const renderKey = [performanceSongIndex, scoreState.cameraId, barIndexes.join(',')].join('|');
+        if (renderKey === scoreState.renderedKey) {
+          return;
+        }
+        scoreState.renderedKey = renderKey;
+        const sheet = audioEngine.renderSongBarsSheetMarkup(performanceSongIndex, barIndexes, instrumentNames);
+        performanceScore.innerHTML = sheet.markup;
+        if (sheet.staffCount === 0) {
+          const silence = document.createElement('p');
+          silence.className = 'performance-score-silence';
+          const barNumbers = barIndexes.map(function (barIndex) { return barIndex + 1; }).join(' and ');
+          silence.textContent = (camera && camera.instrumentNames ? camera.label : 'The band') + ' plays no notes in ' + (barIndexes.length > 1 ? 'bars ' : 'bar ') + barNumbers + '.';
+          performanceScore.insertBefore(silence, performanceScore.firstChild);
+        }
+      }
+
+      function setScoreShown(isShown) {
+        scoreState.isShown = isShown;
+        scoreState.renderedKey = '';
+        performanceScore.classList.toggle('is-hidden', !isShown);
+        performanceScoreBtn.classList.toggle('is-mode-active', isShown);
+        performanceScoreBtn.setAttribute('aria-pressed', isShown ? 'true' : 'false');
+        if (isShown) {
+          updateScore();
+        } else {
+          performanceScore.textContent = '';
+        }
+      }
+
+      performanceScoreBtn.addEventListener('click', function () { setScoreShown(!scoreState.isShown); });
 
       function updateCameraButtons(liveCameraId) {
         const selectedCameraId = performanceView.getCamera();
@@ -1643,7 +1781,9 @@
 
       function showPerformanceSong(songIndex) {
         performanceSongIndex = songIndex;
-        performanceView.setSong(audioEngine.getSongPerformance(songIndex), player.getMutedInstruments(songIndex));
+        performanceSong = audioEngine.getSongPerformance(songIndex);
+        scoreState.renderedKey = '';
+        performanceView.setSong(performanceSong, player.getMutedInstruments(songIndex));
         performanceCanvas.setAttribute('aria-label', 'Stick figure band playing ' + audioEngine.SONGS[songIndex].title);
         performanceCameras.textContent = 'Camera';
         performanceView.getCameras().forEach(function (camera) {

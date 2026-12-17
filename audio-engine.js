@@ -13,6 +13,7 @@
   const FREQ_A4_HZ = 440;
   const SEMITONES_PER_OCTAVE = 12;
   const STEPS_PER_BAR = 16;
+  const SHEET_BARS_PER_SYSTEM = 4;
   const REVERB_DURATION_SECONDS = 2.1;
   const REVERB_PREDELAY_SECONDS = 0.018;
   const REVERB_DECAY_RATE = 2.8;
@@ -3044,8 +3045,10 @@
     return parts.join(', ');
   }
 
-  function buildSheetMusicSvgSystems(bars, instrumentOrder, instrumentsMap) {
-    const BARS_PER_SYSTEM = 4;
+  // baseVelByInstrument comes from computeInstrumentBaseVelocities over the whole song, so that the accents and
+  // dynamics of a few bars match the full sheet.
+  function buildSheetMusicSvgSystems(bars, instrumentOrder, instrumentsMap, barsPerSystem, baseVelByInstrument) {
+    const BARS_PER_SYSTEM = barsPerSystem;
     const LEFT_MARGIN = 124;
     const BAR_WIDTH = 205;
     const RIGHT_MARGIN = 16;
@@ -3060,7 +3063,6 @@
     const BASS_BOTTOM_DIATONIC = 18;
     const ACCENT_VEL_RATIO = 1.18;
     const GHOST_VEL_RATIO = 0.45;
-    const baseVelByInstrument = computeInstrumentBaseVelocities(bars, instrumentOrder);
     const svgs = [];
 
     function getPercHeadKind(instName) {
@@ -3478,7 +3480,8 @@
     const songDef = compiled.def;
     const bars = collectSongSheetBars(compiled, maxBars);
     const instrumentOrder = Object.keys(songDef.instruments);
-    const systemsMarkup = buildSheetMusicSvgSystems(bars, instrumentOrder, songDef.instruments);
+    const systemsMarkup = buildSheetMusicSvgSystems(bars, instrumentOrder, songDef.instruments, SHEET_BARS_PER_SYSTEM,
+      computeInstrumentBaseVelocities(bars, instrumentOrder));
     const titleText = escapeHtmlText(songDef.title);
     const metaParts = [songDef.keyLabel, songDef.score.bpm + ' BPM', bars.length + ' bars'];
     const swingLabel = formatSwingLabel(songDef.score);
@@ -3525,6 +3528,34 @@
       '</body>',
       '</html>',
     ].filter(Boolean).join('\n');
+  }
+
+  // Sheet music of the listed bars, one system wide, for a view that follows playback, such as the performance view's
+  // score. barIndexes count from 0. staffCount is how many of the instruments play in those bars; each gets a staff.
+  function renderSongBarsSheetMarkup(songIndexOrId, barIndexes, instrumentNames) {
+    const compiled = REGISTERED_SONGS[resolveSongIndex(songIndexOrId)];
+    const songDef = compiled.def;
+    instrumentNames.forEach(function (instName) {
+      if (!Object.hasOwn(songDef.instruments, instName)) {
+        throw new Error('Song ' + songDef.id + ' has no instrument ' + instName + '.');
+      }
+    });
+    const allBars = collectSongSheetBars(compiled, null);
+    const bars = barIndexes.map(function (barIndex) {
+      if (!Number.isInteger(barIndex) || barIndex < 0 || barIndex >= allBars.length) {
+        throw new Error('Song ' + songDef.id + ' has no bar index ' + barIndex + '.');
+      }
+      return allBars[barIndex];
+    });
+    const staffCount = instrumentNames.filter(function (instName) {
+      return bars.some(function (bar) { return (bar.byInstrument[instName] || []).length > 0; });
+    }).length;
+    const instrumentOrder = Object.keys(songDef.instruments).filter(function (instName) { return instrumentNames.includes(instName); });
+    return {
+      markup: buildSheetMusicSvgSystems(bars, instrumentOrder, songDef.instruments, bars.length,
+        computeInstrumentBaseVelocities(allBars, instrumentOrder)),
+      staffCount: staffCount,
+    };
   }
 
   // Every note of one loop at the song's nominal tempo, for a view that follows playback, such as performance-view.js.
@@ -3631,6 +3662,7 @@
     measureSongLevels: measureSongLevels,
     renderSongMp3Blob: renderSongMp3Blob,
     renderSongSheetMusicHtml: renderSongSheetMusicHtml,
+    renderSongBarsSheetMarkup: renderSongBarsSheetMarkup,
     getSongPerformance: getSongPerformance,
     createPlayer: createPlayer,
   };
