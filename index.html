@@ -2293,6 +2293,8 @@
             return;
           }
         }
+        // A shared link names one song: bring its row into view even when the browser blocks autoplay until a click.
+        scrollActiveRowIntoView(matchedIndex);
         const requestedInstParam = params.get('inst');
         if (requestedInstParam !== null) {
           const matchedSong = audioEngine.SONGS[matchedIndex];
