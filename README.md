@@ -3,6 +3,7 @@
 Procedural Music Lab is a browser-based Web Audio synthesizer, player, and analyzer for declarative procedural songs.
 An engineer opens the page in a browser, selects a track or clicks `Play All`, and auditions real-time stereo audio without pre-rendering audio files.
 The page displays per-track tempo, duration, script size, loudness (ITU-R BS.1770-4 / EBU R128), and low, mid, and high band power over time, and exports shareable links, 192 kbps MP3 files, and printable SVG sheet music HTML.
+It also shows a band of animated stick figures that plays the song, with a choice of cameras, and shares that performance as a link.
 
 ## Quick Start
 
@@ -30,6 +31,13 @@ Three song sources are supported from the topbar and URL parameters:
 On each visit or refresh over HTTP or HTTPS, the Lab adds a fresh `_lab` query parameter to requests under its own `songs/` directory, including the catalog. Shared links stay unchanged. On localhost, an idle tab also checks for catalog changes every five seconds.
 
 Clicking `Loop` on a track highlights that row, enables the seek, `BPM`, and `Pitch` sliders, shows the song title, current bar number, and section in the top-right status area, and starts stereo playback. Bar numbers match the sheet music.
+
+`Share` > `Open Performance` replaces the song list with the performance, and `Song list` returns to it.
+[performance-view.js](performance-view.js) draws the band on a canvas from the song's notes, so each strike, strum, and key press happens at the time of its note.
+Each performer's look is random: a 1 in 2 chance of being Black, a 1 in 2 chance of being a woman, and a 1 in 3 chance of big hair; each man also has a 1 in 3 chance of a beard and a 1 in 3 chance of a mustache.
+The song's `id` seeds the random numbers, so a song shows the same band to everyone who opens its link.
+The `Camera` buttons select a whole-stage camera (`Front`, `Left`, `Right`, `Overhead`, `Behind`, or `Orbit`), a close-up of one performer, or `Director`, the default, which cuts between stage cameras and performers every two bars.
+`Copy performance link` copies a `?song=<Title-or-URL>&view=performance&cam=<camera>` link that opens the performance with the selected camera and instrument mutes.
 
 Platform and launch limits:
 

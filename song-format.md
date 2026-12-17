@@ -62,6 +62,8 @@ Each entry under `instruments.<name>` defines a synthesizer patch.
 | `defaultGain` | number | Fallback event velocity when an event omits `vel` (default `0.2`). |
 | `defaultDurSec` | number | Fallback note duration in seconds when an event omits `dur` and `durSec`. |
 
+The performance view gives each instrument to a stick figure by the instrument's name, such as `bass`, `leadGuitar`, `organ`, `horn`, or `snare`, and by its source type when the name does not match a known instrument (`classifyInstrument` in [performance-view.js](performance-view.js)).
+
 ### Built-in Presets
 
 Use `Object.keys(AudioEngine.PRESETS)` to list loaded names. Use `AudioEngine.getPreset(name)` to edit a copy.

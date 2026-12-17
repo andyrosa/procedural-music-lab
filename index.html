@@ -612,9 +612,115 @@
       fill: var(--danger);
     }
 
+    body.is-performance-view {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      height: 100dvh;
+    }
+
+    body.is-performance-view .container {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      width: 100%;
+      min-height: 0;
+    }
+
+    body.is-performance-view .table-wrap,
+    body.is-performance-view .topbar-source {
+      display: none;
+    }
+
+    .performance-view {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      gap: 8px;
+      min-height: 0;
+    }
+
+    .performance-view.is-hidden {
+      display: none;
+    }
+
+    .performance-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 14px;
+    }
+
+    .performance-cameras {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .performance-cameras button {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .performance-cameras button.is-live {
+      border-color: var(--accent);
+    }
+
+    .performance-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+    }
+
+    .performance-actions {
+      display: flex;
+      gap: 6px;
+      margin-left: auto;
+    }
+
+    .performance-stage {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 200px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+
+    .performance-stage canvas {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .performance-stage .performance-prompt {
+      position: absolute;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%);
+      padding: 10px 18px;
+      font-size: 15px;
+      white-space: nowrap;
+    }
+
+    .performance-stage .performance-prompt.is-hidden {
+      display: none;
+    }
+
     @media (max-width: 720px) {
       body {
         padding: 10px;
+      }
+
+      .performance-cameras button,
+      .performance-actions button {
+        min-height: 32px;
+        padding: 4px 9px;
+        font-size: 12px;
       }
 
       .topbar {
@@ -1015,6 +1121,20 @@
 
     <div id="errorBanner" class="error-banner is-hidden" role="alert"></div>
 
+    <section id="performanceSection" class="performance-view is-hidden" aria-label="Performance">
+      <div class="performance-bar">
+        <div id="performanceCameras" class="performance-cameras" role="group" aria-label="Camera"></div>
+        <div class="performance-actions">
+          <button type="button" id="performanceCopyLinkBtn" title="Copy a link to this performance and camera">Copy performance link</button>
+          <button type="button" id="performanceCloseBtn">Song list</button>
+        </div>
+      </div>
+      <div class="performance-stage">
+        <canvas id="performanceCanvas" role="img"></canvas>
+        <button type="button" id="performancePrompt" class="performance-prompt primary is-hidden">Click or press a key to start</button>
+      </div>
+    </section>
+
     <div class="table-wrap">
       <table>
         <thead>
@@ -1043,6 +1163,8 @@
     <button type="button" id="shareMenuMp3" role="menuitem">Download MP3</button>
     <a id="shareMenuOpenSheet" role="menuitem" href="index.html?view=sheet" target="_blank" rel="noopener">Open Sheet</a>
     <button type="button" id="shareMenuSheet" role="menuitem">Download Sheet</button>
+    <button type="button" id="shareMenuPerformanceLink" role="menuitem">Copy performance link</button>
+    <button type="button" id="shareMenuOpenPerformance" role="menuitem">Open Performance</button>
   </div>
 
   <div id="instMenu" class="inst-menu is-hidden" role="dialog" aria-label="Toggle instruments">
@@ -1062,8 +1184,9 @@
   </div>
 
   <script src="lame.min.js"></script>
-  <script src="audio-engine.js?v=bar-number"></script>
+  <script src="audio-engine.js?v=performance"></script>
   <script src="dsp-worklet.js"></script>
+  <script src="performance-view.js"></script>
   <script src="instruments/bank-concert-piano.js"></script>
   <script src="instruments/acoustic-guitar.js"></script>
   <script src="instruments/electric-bass.js"></script>
@@ -1078,9 +1201,16 @@
       const BYTES_PER_KB = 1024;
       const DEFAULT_CATALOG_PATH = 'songs/catalog.js';
       const VIEW_MODE_SHEET = 'sheet';
+      const VIEW_MODE_PERFORMANCE = 'performance';
+      const CAMERA_PARAM = 'cam';
+      const AUTOPLAY_CHECK_DELAY_MS = 120;
+      const START_PROMPT_TEXT = 'Click or press a key to start';
       const audioEngine = window.AudioEngine;
       if (!audioEngine) {
         throw new Error('AudioEngine failed to load.');
+      }
+      if (!window.PerformanceView) {
+        throw new Error('PerformanceView failed to load.');
       }
       const pageParams = new URLSearchParams(window.location.search);
       const requestedCatalogParam = pageParams.get('catalog');
@@ -1131,6 +1261,14 @@
       const shareMenuMp3 = document.getElementById('shareMenuMp3');
       const shareMenuOpenSheet = document.getElementById('shareMenuOpenSheet');
       const shareMenuSheet = document.getElementById('shareMenuSheet');
+      const shareMenuPerformanceLink = document.getElementById('shareMenuPerformanceLink');
+      const shareMenuOpenPerformance = document.getElementById('shareMenuOpenPerformance');
+      const performanceSection = document.getElementById('performanceSection');
+      const performanceCameras = document.getElementById('performanceCameras');
+      const performanceCanvas = document.getElementById('performanceCanvas');
+      const performancePrompt = document.getElementById('performancePrompt');
+      const performanceCopyLinkBtn = document.getElementById('performanceCopyLinkBtn');
+      const performanceCloseBtn = document.getElementById('performanceCloseBtn');
       const instMenu = document.getElementById('instMenu');
       const instMenuRestart = document.getElementById('instMenuRestart');
       const instMenuBack = document.getElementById('instMenuBack');
@@ -1164,6 +1302,9 @@
       let lastActiveSongIndex = -1;
       let pendingScrollToActiveRow = false;
       let isUserSeeking = false;
+      let isAwaitingStartGesture = false;
+      let isPerformanceViewOpen = false;
+      let performanceSongIndex = -1;
       let loadedSourceInputValue = '';
 
       function setTextIfChanged(element, nextText) {
@@ -1194,7 +1335,7 @@
 
       function scrollActiveRowIntoView(songIndex) {
         const rowElement = rowElements[songIndex];
-        if (!rowElement) {
+        if (!rowElement || isPerformanceViewOpen) {
           return;
         }
         const rowRect = rowElement.getBoundingClientRect();
@@ -1273,6 +1414,9 @@
         const songChanged = playerState.songIndex !== lastActiveSongIndex;
         lastActiveSongIndex = playerState.songIndex;
         updateRowHighlight(playerState.songIndex, !isPlayAll);
+        if (isPerformanceViewOpen && playerState.songIndex !== performanceSongIndex) {
+          showPerformanceSong(playerState.songIndex);
+        }
         if (songChanged || pendingScrollToActiveRow) {
           pendingScrollToActiveRow = false;
           if (!activeInstTarget || activeInstTarget.songIndex !== playerState.songIndex) {
@@ -1411,6 +1555,109 @@
         return shareUrl.toString();
       }
 
+      function buildPerformanceShareUrl(songIndex, song, cameraId) {
+        const urlText = buildSongShareUrl(songIndex, song, true, VIEW_MODE_PERFORMANCE);
+        if (!urlText) {
+          return null;
+        }
+        const performanceUrl = new URL(urlText);
+        performanceUrl.searchParams.set(CAMERA_PARAM, cameraId);
+        return performanceUrl.toString();
+      }
+
+      const performanceView = window.PerformanceView.create({
+        canvas: performanceCanvas,
+        getPlayback: function () {
+          const playerState = player.getState();
+          const stepSeconds = 60 / playerState.bpm / 4;
+          return {
+            started: !isAwaitingStartGesture && (playerState.playing || playerState.paused),
+            loops: playerState.loop,
+            elapsedSteps: playerState.elapsedSeconds / stepSeconds,
+            stepSeconds: stepSeconds,
+          };
+        },
+        onLiveCameraChange: updateCameraButtons,
+      });
+
+      function updateCameraButtons(liveCameraId) {
+        const selectedCameraId = performanceView.getCamera();
+        const cameraButtons = performanceCameras.querySelectorAll('button');
+        for (let buttonIndex = 0; buttonIndex < cameraButtons.length; buttonIndex++) {
+          const buttonCameraId = cameraButtons[buttonIndex].getAttribute('data-camera');
+          const isSelected = buttonCameraId === selectedCameraId;
+          cameraButtons[buttonIndex].classList.toggle('is-mode-active', isSelected);
+          cameraButtons[buttonIndex].classList.toggle('is-live', buttonCameraId === liveCameraId);
+          cameraButtons[buttonIndex].setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+        }
+      }
+
+      // The address bar follows the performance view only on a page that a performance link opened; elsewhere it names the song list.
+      function updatePerformanceAddress(applyChange) {
+        const pageUrl = new URL(window.location.href);
+        if (pageUrl.searchParams.get('view') !== VIEW_MODE_PERFORMANCE) {
+          return;
+        }
+        applyChange(pageUrl.searchParams);
+        window.history.replaceState(null, '', pageUrl.href);
+      }
+
+      function selectCamera(cameraId) {
+        performanceView.setCamera(cameraId);
+        updateCameraButtons(cameraId);
+        updatePerformanceAddress(function (searchParams) { searchParams.set(CAMERA_PARAM, cameraId); });
+      }
+
+      function showPerformanceSong(songIndex) {
+        performanceSongIndex = songIndex;
+        performanceView.setSong(audioEngine.getSongPerformance(songIndex), player.getMutedInstruments(songIndex));
+        performanceCanvas.setAttribute('aria-label', 'Stick figure band playing ' + audioEngine.SONGS[songIndex].title);
+        performanceCameras.textContent = 'Camera';
+        performanceView.getCameras().forEach(function (camera) {
+          const cameraButton = document.createElement('button');
+          cameraButton.type = 'button';
+          cameraButton.title = camera.title;
+          cameraButton.setAttribute('data-camera', camera.id);
+          if (camera.color) {
+            const swatch = document.createElement('span');
+            swatch.className = 'performance-swatch';
+            swatch.style.backgroundColor = camera.color;
+            cameraButton.appendChild(swatch);
+          }
+          cameraButton.appendChild(document.createTextNode(camera.label));
+          cameraButton.addEventListener('click', function () { selectCamera(camera.id); });
+          performanceCameras.appendChild(cameraButton);
+        });
+        updateCameraButtons(performanceView.getCamera());
+      }
+
+      function openPerformanceView(songIndex, cameraId) {
+        isPerformanceViewOpen = true;
+        document.body.classList.add('is-performance-view');
+        performanceSection.classList.remove('is-hidden');
+        showPerformanceSong(songIndex);
+        if (performanceView.hasCamera(cameraId)) {
+          selectCamera(cameraId);
+        } else {
+          showError('Unknown camera: ' + cameraId);
+        }
+        performanceView.start();
+      }
+
+      function closePerformanceView() {
+        isPerformanceViewOpen = false;
+        performanceView.stop();
+        performanceSection.classList.add('is-hidden');
+        document.body.classList.remove('is-performance-view');
+        updatePerformanceAddress(function (searchParams) {
+          searchParams.delete('view');
+          searchParams.delete(CAMERA_PARAM);
+        });
+        if (lastActiveSongIndex !== -1) {
+          scrollActiveRowIntoView(lastActiveSongIndex);
+        }
+      }
+
       function openShareMenu(songIndex, song, triggerButton) {
         if (activeShareTarget && activeShareTarget.button === triggerButton) {
           closeShareMenu();
@@ -1425,6 +1672,8 @@
         shareMenuOpenSheet.href = sheetShareUrl || '#open-sheet';
         shareMenuOpenSheet.title = 'Open sheet music for ' + song.title;
         shareMenuSheet.title = 'Download ' + song.id + '-sheet-music.html';
+        shareMenuPerformanceLink.title = 'Copy a link to a stick figure band playing ' + song.title;
+        shareMenuOpenPerformance.title = 'Watch a stick figure band play ' + song.title;
         shareMenu.classList.remove('is-hidden');
 
         const buttonRect = triggerButton.getBoundingClientRect();
@@ -1445,18 +1694,9 @@
         shareMenu.style.top = Math.round(topPos) + 'px';
       }
 
-      shareMenuLink.addEventListener('click', function () {
-        if (!activeShareTarget) {
-          return;
-        }
-        const boundIndex = activeShareTarget.songIndex;
-        const boundSong = activeShareTarget.song;
-        const boundButton = activeShareTarget.button;
-        closeShareMenu();
-        clearError();
-        const urlText = buildSongShareUrl(boundIndex, boundSong, true, '');
+      function copyLink(urlText, feedbackButton, idleLabel) {
         if (!urlText) {
-          showError('Cannot copy a share link for a local folder. Use Open Sheet, Download MP3, Download Sheet, or load from a public GitHub repo.');
+          showError('Cannot copy a share link for a local folder. Use Open Sheet, Open Performance, Download MP3, Download Sheet, or load from a public GitHub repo.');
           return;
         }
         const copyPromise = (navigator.clipboard && typeof navigator.clipboard.writeText === 'function')
@@ -1475,15 +1715,66 @@
             }
           });
         copyPromise.then(function () {
-          setTextIfChanged(boundButton, 'Copied');
+          setTextIfChanged(feedbackButton, 'Copied');
           window.setTimeout(function () {
-            if (!boundButton.disabled) {
-              setTextIfChanged(boundButton, 'Share');
+            if (!feedbackButton.disabled) {
+              setTextIfChanged(feedbackButton, idleLabel);
             }
           }, 1200);
         }).catch(function (copyError) {
           showError('Copy failed: ' + (copyError && copyError.message ? copyError.message : String(copyError)));
         });
+      }
+
+      shareMenuLink.addEventListener('click', function () {
+        if (!activeShareTarget) {
+          return;
+        }
+        const boundIndex = activeShareTarget.songIndex;
+        const boundSong = activeShareTarget.song;
+        const boundButton = activeShareTarget.button;
+        closeShareMenu();
+        clearError();
+        copyLink(buildSongShareUrl(boundIndex, boundSong, true, ''), boundButton, 'Share');
+      });
+
+      shareMenuPerformanceLink.addEventListener('click', function () {
+        if (!activeShareTarget) {
+          return;
+        }
+        const boundIndex = activeShareTarget.songIndex;
+        const boundSong = activeShareTarget.song;
+        const boundButton = activeShareTarget.button;
+        closeShareMenu();
+        clearError();
+        copyLink(buildPerformanceShareUrl(boundIndex, boundSong, window.PerformanceView.DEFAULT_CAMERA), boundButton, 'Share');
+      });
+
+      shareMenuOpenPerformance.addEventListener('click', function () {
+        if (!activeShareTarget) {
+          return;
+        }
+        const boundIndex = activeShareTarget.songIndex;
+        closeShareMenu();
+        clearError();
+        const currentState = player.getState();
+        const isCurrentSong = currentState.songIndex === boundIndex;
+        if (isCurrentSong && currentState.paused) {
+          player.resume();
+        } else if (!isCurrentSong || !currentState.playing) {
+          player.play(boundIndex);
+        }
+        openPerformanceView(boundIndex, window.PerformanceView.DEFAULT_CAMERA);
+      });
+
+      performanceCopyLinkBtn.addEventListener('click', function () {
+        clearError();
+        copyLink(buildPerformanceShareUrl(performanceSongIndex, audioEngine.SONGS[performanceSongIndex], performanceView.getCamera()), performanceCopyLinkBtn, 'Copy performance link');
+      });
+
+      performanceCloseBtn.addEventListener('click', function () {
+        clearError();
+        closePerformanceView();
       });
 
       shareMenuMp3.addEventListener('click', function () {
@@ -1974,7 +2265,7 @@
           const shareButton = document.createElement('button');
           shareButton.type = 'button';
           shareButton.appendChild(createActionIconSvg('share'));
-          shareButton.title = 'Share link, MP3, or sheet music for ' + song.title;
+          shareButton.title = 'Share link, MP3, sheet music, or performance for ' + song.title;
           shareButton.setAttribute('aria-label', shareButton.title);
           shareButton.setAttribute('aria-haspopup', 'menu');
           shareButton.setAttribute('aria-expanded', 'false');
@@ -2293,6 +2584,9 @@
           matchedIndex = forceSongIndex;
         } else {
           if (requestedSong === null) {
+            if (requestedViewParam === VIEW_MODE_PERFORMANCE) {
+              showError('Missing song parameter for performance view.');
+            }
             return;
           }
           matchedIndex = findSongIndexByTitle(requestedSong);
@@ -2301,8 +2595,6 @@
             return;
           }
         }
-        // A shared link names one song: bring its row into view even when the browser blocks autoplay until a click.
-        scrollActiveRowIntoView(matchedIndex);
         const requestedInstParam = params.get('inst');
         if (requestedInstParam !== null) {
           const matchedSong = audioEngine.SONGS[matchedIndex];
@@ -2324,40 +2616,56 @@
         const startBar = /^\d+$/.test(barParam) ? Number(barParam) : 1;
         const startSeconds = parseStartTime(params.get('t') || params.get('time'));
         function playFromQuery() {
-          clearError();
           player.play(matchedIndex, null, startBar, startSeconds);
         }
+        clearError();
+        if (requestedViewParam === VIEW_MODE_PERFORMANCE) {
+          openPerformanceView(matchedIndex, pageParams.get(CAMERA_PARAM) || window.PerformanceView.DEFAULT_CAMERA);
+        }
+        // A shared link names one song: bring its row into view even when the browser blocks autoplay until a click.
+        scrollActiveRowIntoView(matchedIndex);
         playFromQuery();
 
-        const songTitle = audioEngine.SONGS[matchedIndex].title;
-        function needsGesture() {
-          const state = player.getState();
-          return !state.paused && (!state.playing || state.waitingForAudio);
-        }
-        function removeGestureListeners() {
-          window.removeEventListener('click', startOnGesture);
+        function stopAwaitingGesture() {
+          isAwaitingStartGesture = false;
+          window.removeEventListener('click', startOnGesture, true);
           window.removeEventListener('keydown', startOnGesture, true);
+          performancePrompt.classList.add('is-hidden');
         }
-        function startOnGesture() {
-          removeGestureListeners();
-          if (needsGesture()) {
-            playFromQuery();
-          }
-        }
-        window.addEventListener('click', startOnGesture);
-        window.addEventListener('keydown', startOnGesture, true);
 
-        window.setTimeout(function () {
-          if (!needsGesture()) {
-            removeGestureListeners();
+        function startOnGesture(gestureEvent) {
+          // A key such as Escape or Ctrl reaches this listener but does not unlock audio.
+          if (navigator.userActivation && !navigator.userActivation.isActive) {
             return;
           }
+          const startsMatchedSong = transportPrimaryBtn.contains(gestureEvent.target)
+            || playButtons[matchedIndex].contains(gestureEvent.target);
+          if (startsMatchedSong) {
+            // The song starts here, so the button's own handler would pause or stop it again.
+            gestureEvent.preventDefault();
+            gestureEvent.stopPropagation();
+          }
+          stopAwaitingGesture();
+          playFromQuery();
+        }
+
+        // Autoplay policies leave the AudioContext suspended while the player already reports "playing",
+        // so only the context state shows whether the song started.
+        window.setTimeout(function () {
+          if (player.getDiagnostics().contextState === 'running') {
+            return;
+          }
+          isAwaitingStartGesture = true;
+          window.addEventListener('click', startOnGesture, true);
+          window.addEventListener('keydown', startOnGesture, true);
+          performancePrompt.classList.remove('is-hidden');
+          const songTitle = audioEngine.SONGS[matchedIndex].title;
           updateRowHighlight(matchedIndex, true);
           setTextIfChanged(statusTitle, songTitle);
           lastStatusTitle = songTitle;
-          setTextIfChanged(statusSection, 'Click or press a key to start');
-          lastStatusSection = 'Click or press a key to start';
-        }, 120);
+          setTextIfChanged(statusSection, START_PROMPT_TEXT);
+          lastStatusSection = START_PROMPT_TEXT;
+        }, AUTOPLAY_CHECK_DELAY_MS);
       }
 
       const BAND_POWER_CLASSES = ['band-low', 'band-mid', 'band-high'];
@@ -2519,6 +2827,7 @@
           nextUrl.searchParams.delete('catalog');
           nextUrl.searchParams.delete('gh');
           nextUrl.searchParams.delete('view');
+          nextUrl.searchParams.delete(CAMERA_PARAM);
           const keys = Object.keys(paramsMap);
           for (let keyIdx = 0; keyIdx < keys.length; keyIdx++) {
             const key = keys[keyIdx];
@@ -2729,7 +3038,7 @@
       function catalogIsIdle() {
         const state = player.getState();
         return localCatalogText !== null && !document.hidden && !state.playing && !state.paused
-          && !activeInstTarget && !activeShareTarget && !sourceInput.value.trim();
+          && !activeInstTarget && !activeShareTarget && !isPerformanceViewOpen && !sourceInput.value.trim();
       }
 
       async function checkLocalCatalog() {

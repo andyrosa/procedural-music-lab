@@ -2894,6 +2894,8 @@
             const sharedMeta = {
               step: barStep,
               dur: durSteps,
+              hasDur: evt.dur !== undefined,
+              durSec: typeof evt.durSec === 'number' ? evt.durSec : null,
               vel: typeof evt.vel === 'number' ? evt.vel : null,
               bendTo: typeof evt.bendTo === 'number' ? evt.bendTo : null,
               bendSec: typeof evt.bendSec === 'number' ? evt.bendSec : null,
@@ -3525,6 +3527,44 @@
     ].filter(Boolean).join('\n');
   }
 
+  // Every note of one loop at the song's nominal tempo, for a view that follows playback, such as performance-view.js.
+  // Steps include swing and per-step timing offsets. Durations repeat the fallbacks of trigger() in createSongRuntime.
+  function getSongPerformance(songIndexOrId) {
+    const compiled = REGISTERED_SONGS[resolveSongIndex(songIndexOrId)];
+    const songDef = compiled.def;
+    const stepSeconds = 60 / songDef.score.bpm / 4;
+    const bars = collectSongSheetBars(compiled, null);
+    const instruments = Object.keys(songDef.instruments).map(function (instName) {
+      const patch = songDef.instruments[instName];
+      const notes = [];
+      for (let barIndex = 0; barIndex < bars.length; barIndex++) {
+        const barNotes = bars[barIndex].byInstrument[instName] || [];
+        for (let noteIndex = 0; noteIndex < barNotes.length; noteIndex++) {
+          const barNote = barNotes[noteIndex];
+          const songStep = barIndex * STEPS_PER_BAR + barNote.step;
+          const fixedSeconds = barNote.durSec !== null ? barNote.durSec : (barNote.hasDur ? null : patch.defaultDurSec);
+          notes.push({
+            step: songStep + computeStepOffset(songDef.score, songStep, stepSeconds) / stepSeconds,
+            durationSteps: fixedSeconds ? fixedSeconds / stepSeconds : barNote.dur,
+            midi: barNote.midi,
+          });
+        }
+      }
+      return {
+        name: instName,
+        sourceType: patch.source ? patch.source.type : '',
+        pan: patch.pan || 0,
+        notes: notes,
+      };
+    });
+    return {
+      songId: songDef.id,
+      totalSteps: compiled.totalBars * STEPS_PER_BAR,
+      stepSeconds: stepSeconds,
+      instruments: instruments,
+    };
+  }
+
   function setSongPlayPercent(songIndex, playPercent) {
     const compiled = REGISTERED_SONGS[songIndex];
     const desc = SONG_DESCRIPTORS[songIndex];
@@ -3591,6 +3631,7 @@
     measureSongLevels: measureSongLevels,
     renderSongMp3Blob: renderSongMp3Blob,
     renderSongSheetMusicHtml: renderSongSheetMusicHtml,
+    getSongPerformance: getSongPerformance,
     createPlayer: createPlayer,
   };
 }(typeof window !== 'undefined' ? window : globalThis));
