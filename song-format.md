@@ -27,7 +27,7 @@ Wrap each song file in an immediately invoked function expression (IIFE) and cal
 | `description` | string | No | Short description of the track shown in the table `Description` column and sheet music subtitle. |
 | `reverbSend` | number | Yes | Gain (0.0 to 1.0) sent from the `wet`, `delay`, and `pump` buses to the stereo convolution reverb. |
 | `delaySend` | number | Yes | Gain (0.0 to 1.0) sent from the `delay` bus to the stereo ping-pong delay. |
-| `metrics` | object | No | Cached measurement block written by [update-metrics.js](update-metrics.js): `{ engineHash, songHash, integratedLufs, maxMomentaryLufs, spectrum }`. |
+| `metrics` | object | No | Cached measurement block written by [update-metrics.js](update-metrics.js): `{ engineHash, songHash, integratedLufs, maxMomentaryLufs, bandPower }`, where `bandPower` holds one `[low, mid, high]` triple of values from 0 to 100 per bar of the song. |
 | `instruments` | object | Yes | Map of instrument names to patch definitions. |
 | `score` | object | Yes | Tempo, groove timing, reusable patterns, and ordered sections. |
 

@@ -25,7 +25,7 @@
     title: 'Electric Guitar Smoke Test',
     keyLabel: 'G minor',
     description: 'Direct electric guitar with the amp and cabinet bypassed. The Shout phrase plays dry at bar 7 and with reverb and delay at bar 9.',
-    metrics: { engineHash: '058b15b8', songHash: '2a3ac4c7', integratedLufs: -15.5, maxMomentaryLufs: -10.5, spectrum: [3, 7, 10, 15, 22, 36, 71, 87, 90, 91, 91, 79, 96, 100, 95, 94, 88, 83, 90, 82, 72, 67, 60, 47, 40, 27, 19, 9, 0, 0, 0] },
+    metrics: { engineHash: 'b8962171', songHash: '2a3ac4c7', integratedLufs: -15.5, maxMomentaryLufs: -10.5, bandPower: [[80, 93, 40], [51, 96, 52], [89, 98, 40], [87, 97, 41], [21, 89, 46], [23, 90, 44], [55, 99, 56], [53, 98, 52], [56, 100, 56], [55, 99, 53], [13, 95, 54], [49, 96, 50]] },
     reverbSend: .36,
     delaySend: .26,
     instruments: {

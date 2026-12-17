@@ -2,7 +2,7 @@
 
 Procedural Music Lab is a browser-based Web Audio synthesizer, player, and analyzer for declarative procedural songs.
 An engineer opens the page in a browser, selects a track or clicks `Play All`, and auditions real-time stereo audio without pre-rendering audio files.
-The page displays per-track tempo, duration, script size, loudness (ITU-R BS.1770-4 / EBU R128), and 31-band 1/3-octave spectra, and exports shareable links, 192 kbps MP3 files, and printable SVG sheet music HTML.
+The page displays per-track tempo, duration, script size, loudness (ITU-R BS.1770-4 / EBU R128), and low, mid, and high band power over time, and exports shareable links, 192 kbps MP3 files, and printable SVG sheet music HTML.
 
 ## Quick Start
 
@@ -20,7 +20,7 @@ python -m http.server 8000
 ```
 
 Open `http://127.0.0.1:8000/` in a browser and click `Play All` or any row's `Loop` button.
-By default the page loads `songs/catalog.js` next to `index.html` and displays `BPM`, `Length`, `KB`, `LUFS-I`, `LUFS-M`, and `1/3-Oct` columns. The built-in instrument tests cover concert piano, acoustic guitar, electric guitar, electric bass and rock drums. In `Electric Guitar Smoke Test`, compare the same solo phrase at bar 7 (dry) and bar 9 (reverb and delay).
+By default the page loads `songs/catalog.js` next to `index.html` and displays `BPM`, `Length`, `KB`, `LUFS-I`, `LUFS-M`, and `Power` columns. The built-in instrument tests cover concert piano, acoustic guitar, electric guitar, electric bass and rock drums. In `Electric Guitar Smoke Test`, compare the same solo phrase at bar 7 (dry) and bar 9 (reverb and delay).
 Three song sources are supported from the topbar and URL parameters:
 
 - Same path as `index.html`: default `songs/catalog.js` (or `?catalog=<path>`).
@@ -41,14 +41,14 @@ Platform and launch limits:
 
 Result and export limits:
 
-- `LUFS-I`, `LUFS-M`, and `1/3-Oct` values come from cached `metrics` stored in each `songs/<id>.js` file and verified against hashes of `audio-engine.js`, `dsp-worklet.js`, and the song definition with its resolved instrument presets; if any of them changes without re-measuring, those cells display `Stale`.
+- `LUFS-I`, `LUFS-M`, and `Power` values come from cached `metrics` stored in each `songs/<id>.js` file and verified against hashes of `audio-engine.js`, `dsp-worklet.js`, and the song definition with its resolved instrument presets; if any of them changes without re-measuring, those cells display `Stale`.
 - Cell colors in `BPM`, `Length`, `KB`, `LUFS-I`, and `LUFS-M` mark distance from the catalog median (blue is below the median band, white is within the band, and orange is above the band), not pass/fail limits.
-- Each `1/3-Oct` chart spans 20 Hz to 20 kHz across 31 ISO 266 bands over a 48 dB range normalized to that track's own peak band, so bar heights show tonal balance rather than loudness relative to other tracks.
+- Each `Power` chart has one stacked bar per bar of the track, from start to end, and stacks, in each bar, the power of the lows below 250 Hz (blue), the mids from 250 Hz to 4 kHz (green), and the highs above 4 kHz (red), over a 48 dB range below the track's loudest band in any bar, so the chart shows how the track's energy and tonal balance change over time rather than its loudness relative to other tracks.
 - The `BPM` and `Pitch` sliders alter live playback only; `Download MP3` (client-side 44.1 kHz, 192 kbps encoding via `lame.min.js`) and `Download Sheet` render at the song's nominal tempo and pitch, while `Download MP3` applies the track's selected instrument mutes from the `Inst` menu.
 
 ## Updating Cached Metrics
 
-After editing [audio-engine.js](audio-engine.js), [dsp-worklet.js](dsp-worklet.js), an instrument preset, or any song file, refresh cached `LUFS-I`, `LUFS-M`, and `1/3-Oct` measurements with [update-metrics.js](update-metrics.js) (requires Node.js and Chrome or Edge):
+After editing [audio-engine.js](audio-engine.js), [dsp-worklet.js](dsp-worklet.js), an instrument preset, or any song file, refresh cached `LUFS-I`, `LUFS-M`, and `Power` measurements with [update-metrics.js](update-metrics.js) (requires Node.js and Chrome or Edge):
 
 ```powershell
 node update-metrics.js --check
@@ -59,7 +59,7 @@ Agent note: the user never wants to wait for `update-metrics.js`. Always run it 
 
 Pass `--detach` to run measurements in a detached background process, `--songs-dir <path>` to measure songs in another directory, `--song <id>` to measure one track, or `--browser <path>` when Chrome or Edge is not in a default Windows path (required on macOS and Linux, both untested).
 
-Offline renders draw their noise from a fixed seed, so measuring an unchanged song again gives the same LUFS values and a spectrum within 2 points per band, and a larger metrics diff shows a real change in sound.
+Offline renders draw their noise from a fixed seed, so measuring an unchanged song again gives the same LUFS values and nearly the same band power values, and a larger metrics diff shows a real change in sound.
 
 `--check` reads only hashes and needs no browser, so it can run as a pre-commit hook that refuses a commit while any song is stale. Git keeps hook configuration outside the repository, so each clone registers the hook once; a repository that holds this one as a submodule passes its own songs directory instead, such as `node music-lab/update-metrics.js --check --songs-dir songs`:
 

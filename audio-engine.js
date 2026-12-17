@@ -41,15 +41,13 @@
   const LUFS_HOP_SECONDS = 0.1;
   const LUFS_INTEGRATED_BLOCK_SLICES = 4;
   const LUFS_FLOOR_POWER = 1e-10;
-  const SPECTRUM_FFT_SIZE = 4096;
-  const ISO_THIRD_OCTAVE_HZ = [
-    20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160,
-    200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600,
-    2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000,
-  ];
-  const HALF_THIRD_OCTAVE_RATIO = Math.pow(2, 1 / 6);
-  const SPECTRUM_RANGE_DB = 48;
-  const SPECTRUM_FLOOR_POWER = 1e-12;
+  // The band power graph measures, in each bar of a song, lows below BAND_POWER_LOW_MID_HZ,
+  // mids up to BAND_POWER_MID_HIGH_HZ, and highs above it.
+  const BAND_POWER_LOW_MID_HZ = 250;
+  const BAND_POWER_MID_HIGH_HZ = 4000;
+  const BAND_POWER_RANGE_DB = 48;
+  const BAND_POWER_FLOOR_POWER = 1e-12;
+  const BUTTERWORTH_Q = Math.SQRT1_2;
   const FNV_OFFSET_BASIS = 2166136261;
   const FNV_PRIME = 16777619;
   const MP3_EXPORT_SAMPLE_RATE = 44100;
@@ -62,7 +60,7 @@
   // Offline renders draw their noise from this fixed seed, so that measuring an unchanged song
   // again gives nearly the same values and a metrics diff shows real changes. With Math.random,
   // repeated LUFS-M values differed by up to 1.0 LU; with this seed, LUFS values repeated and
-  // 4 of 15 songs differed by 1 to 2 points in one or two spectrum bands (2026-12-07).
+  // 4 of 15 songs differed by 1 to 2 points in one or two bands of the 31-band spectrum that the band power graph replaced (2026-12-07).
   const OFFLINE_RENDER_RANDOM_SEED = 0x5eed1234;
   const SOUNDBOARD_DURATION_SECONDS = 0.22;
   const SOUNDBOARD_MODES_HZ = [92, 138, 196, 274, 388, 540, 790, 1180, 1740];
@@ -2559,112 +2557,77 @@
     }
   }
 
-  function runRadix2Fft(realArr, imagArr) {
-    const fftLen = realArr.length;
-    let bitRev = 0;
-    for (let idx = 1; idx < fftLen; idx++) {
-      let bit = fftLen >> 1;
-      while (bitRev & bit) {
-        bitRev ^= bit;
-        bit >>= 1;
-      }
-      bitRev ^= bit;
-      if (idx < bitRev) {
-        const tmpReal = realArr[idx];
-        realArr[idx] = realArr[bitRev];
-        realArr[bitRev] = tmpReal;
-        const tmpImag = imagArr[idx];
-        imagArr[idx] = imagArr[bitRev];
-        imagArr[bitRev] = tmpImag;
-      }
-    }
-    for (let stepLen = 2; stepLen <= fftLen; stepLen <<= 1) {
-      const halfStep = stepLen >> 1;
-      const angleStep = (-2 * Math.PI) / stepLen;
-      const wStepReal = Math.cos(angleStep);
-      const wStepImag = Math.sin(angleStep);
-      for (let startIdx = 0; startIdx < fftLen; startIdx += stepLen) {
-        let curReal = 1;
-        let curImag = 0;
-        for (let offset = 0; offset < halfStep; offset++) {
-          const evenIdx = startIdx + offset;
-          const oddIdx = evenIdx + halfStep;
-          const tReal = curReal * realArr[oddIdx] - curImag * imagArr[oddIdx];
-          const tImag = curReal * imagArr[oddIdx] + curImag * realArr[oddIdx];
-          realArr[oddIdx] = realArr[evenIdx] - tReal;
-          imagArr[oddIdx] = imagArr[evenIdx] - tImag;
-          realArr[evenIdx] += tReal;
-          imagArr[evenIdx] += tImag;
-          const nextReal = curReal * wStepReal - curImag * wStepImag;
-          curImag = curReal * wStepImag + curImag * wStepReal;
-          curReal = nextReal;
-        }
-      }
-    }
+  function createLowPassBiquad(sampleRate, freqHz, qFactor) {
+    const omega = (2 * Math.PI * freqHz) / sampleRate;
+    const cosW = Math.cos(omega);
+    const sinW = Math.sin(omega);
+    const alpha = sinW / (2 * qFactor);
+    const norm = 1 + alpha;
+    return {
+      b0: ((1 - cosW) / 2) / norm,
+      b1: (1 - cosW) / norm,
+      b2: ((1 - cosW) / 2) / norm,
+      a1: (-2 * cosW) / norm,
+      a2: (1 - alpha) / norm,
+    };
   }
 
-  function computeNormalizedSpectrum(channelArrays, sampleRate) {
+  // Splits a mono copy of the song into lows, mids, and highs with cascaded Butterworth filters, cuts
+  // the song into sliceCount equal time slices (one per bar, since a song keeps one tempo), and
+  // returns one [low, mid, high] triple per slice: each band's power in that slice in dB, scaled to
+  // 0-100 over the BAND_POWER_RANGE_DB below the loudest band in any slice, so the triples compare
+  // across time and across bands.
+  function computeBandPowerOverTime(channelArrays, sampleRate, sliceCount) {
     const totalFrames = channelArrays[0].length;
-    const halfFft = SPECTRUM_FFT_SIZE >> 1;
-    const binPowerSum = new Float64Array(halfFft + 1);
-    const hannWindow = new Float64Array(SPECTRUM_FFT_SIZE);
-    for (let sampleIdx = 0; sampleIdx < SPECTRUM_FFT_SIZE; sampleIdx++) {
-      hannWindow[sampleIdx] = 0.5 * (1 - Math.cos((2 * Math.PI * sampleIdx) / (SPECTRUM_FFT_SIZE - 1)));
-    }
-    const realArr = new Float64Array(SPECTRUM_FFT_SIZE);
-    const imagArr = new Float64Array(SPECTRUM_FFT_SIZE);
     const leftData = channelArrays[0];
     const rightData = channelArrays.length > 1 ? channelArrays[1] : leftData;
-    let frameCount = 0;
-
-    for (let offset = 0; offset + SPECTRUM_FFT_SIZE <= totalFrames; offset += SPECTRUM_FFT_SIZE) {
-      for (let sampleIdx = 0; sampleIdx < SPECTRUM_FFT_SIZE; sampleIdx++) {
-        const monoVal = 0.5 * (leftData[offset + sampleIdx] + rightData[offset + sampleIdx]);
-        realArr[sampleIdx] = monoVal * hannWindow[sampleIdx];
-        imagArr[sampleIdx] = 0;
-      }
-      runRadix2Fft(realArr, imagArr);
-      for (let binIdx = 1; binIdx <= halfFft; binIdx++) {
-        binPowerSum[binIdx] += realArr[binIdx] * realArr[binIdx] + imagArr[binIdx] * imagArr[binIdx];
-      }
-      frameCount += 1;
+    const mono = new Float32Array(totalFrames);
+    for (let sampleIdx = 0; sampleIdx < totalFrames; sampleIdx++) {
+      mono[sampleIdx] = 0.5 * (leftData[sampleIdx] + rightData[sampleIdx]);
     }
 
-    const bandCount = ISO_THIRD_OCTAVE_HZ.length;
-    if (frameCount === 0) {
-      return new Array(bandCount).fill(0);
-    }
-
-    const hzPerBin = sampleRate / SPECTRUM_FFT_SIZE;
-    const bandDbList = new Float64Array(bandCount);
-    let maxBandDb = -Infinity;
-
-    for (let bandIdx = 0; bandIdx < bandCount; bandIdx++) {
-      const centerHz = ISO_THIRD_OCTAVE_HZ[bandIdx];
-      const lowHz = centerHz / HALF_THIRD_OCTAVE_RATIO;
-      const highHz = centerHz * HALF_THIRD_OCTAVE_RATIO;
-      const startBin = Math.max(1, Math.min(halfFft, Math.round(lowHz / hzPerBin)));
-      const endBin = Math.max(startBin, Math.min(halfFft, Math.round(highHz / hzPerBin)));
-      let powerTotal = 0;
-      let binCount = 0;
-      for (let binIdx = startBin; binIdx <= endBin; binIdx++) {
-        powerTotal += binPowerSum[binIdx] / frameCount;
-        binCount += 1;
+    const lowPassAtSplit = createLowPassBiquad(sampleRate, BAND_POWER_LOW_MID_HZ, BUTTERWORTH_Q);
+    const highPassAtSplit = createHighPassBiquad(sampleRate, BAND_POWER_LOW_MID_HZ, BUTTERWORTH_Q);
+    const lowPassAtHigh = createLowPassBiquad(sampleRate, BAND_POWER_MID_HIGH_HZ, BUTTERWORTH_Q);
+    const highPassAtHigh = createHighPassBiquad(sampleRate, BAND_POWER_MID_HIGH_HZ, BUTTERWORTH_Q);
+    const filterPlans = [
+      [lowPassAtSplit, lowPassAtSplit],
+      [highPassAtSplit, highPassAtSplit, lowPassAtHigh, lowPassAtHigh],
+      [highPassAtHigh, highPassAtHigh],
+    ];
+    const bandSignals = filterPlans.map(function (plan) {
+      const copy = new Float32Array(mono);
+      for (let stageIdx = 0; stageIdx < plan.length; stageIdx++) {
+        applyBiquadInPlace(copy, plan[stageIdx]);
       }
-      const meanPower = binCount > 0 ? powerTotal / binCount : SPECTRUM_FLOOR_POWER;
-      const bandDb = 10 * Math.log10(Math.max(SPECTRUM_FLOOR_POWER, meanPower));
-      bandDbList[bandIdx] = bandDb;
-      if (bandDb > maxBandDb) {
-        maxBandDb = bandDb;
+      return copy;
+    });
+
+    const sliceDb = [];
+    let maxDb = -Infinity;
+    for (let sliceIdx = 0; sliceIdx < sliceCount; sliceIdx++) {
+      const startSample = Math.floor((sliceIdx * totalFrames) / sliceCount);
+      const endSample = Math.floor(((sliceIdx + 1) * totalFrames) / sliceCount);
+      const bandDbs = bandSignals.map(function (signal) {
+        let powerSum = 0;
+        for (let sampleIdx = startSample; sampleIdx < endSample; sampleIdx++) {
+          powerSum += signal[sampleIdx] * signal[sampleIdx];
+        }
+        const meanPower = endSample > startSample ? powerSum / (endSample - startSample) : 0;
+        return 10 * Math.log10(Math.max(BAND_POWER_FLOOR_POWER, meanPower));
+      });
+      for (let bandIdx = 0; bandIdx < bandDbs.length; bandIdx++) {
+        maxDb = Math.max(maxDb, bandDbs[bandIdx]);
       }
+      sliceDb.push(bandDbs);
     }
 
-    const normalized = [];
-    for (let bandIdx = 0; bandIdx < bandCount; bandIdx++) {
-      const ratio = clampValue((bandDbList[bandIdx] - (maxBandDb - SPECTRUM_RANGE_DB)) / SPECTRUM_RANGE_DB, 0, 1);
-      normalized.push(Math.round(ratio * 100));
-    }
-    return normalized;
+    return sliceDb.map(function (bandDbs) {
+      return bandDbs.map(function (bandDb) {
+        const ratio = clampValue((bandDb - (maxDb - BAND_POWER_RANGE_DB)) / BAND_POWER_RANGE_DB, 0, 1);
+        return Math.round(ratio * 100);
+      });
+    });
   }
 
   function measureSongLevels(songIndexOrId) {
@@ -2674,7 +2637,8 @@
         rawChannels.push(renderedBuffer.getChannelData(channelIndex));
       }
 
-      const spectrum = computeNormalizedSpectrum(rawChannels, renderedBuffer.sampleRate);
+      const totalBars = REGISTERED_SONGS[resolveSongIndex(songIndexOrId)].totalBars;
+      const bandPower = computeBandPowerOverTime(rawChannels, renderedBuffer.sampleRate, totalBars);
 
       const shelfCoeffs = createHighShelfBiquad(renderedBuffer.sampleRate, K_WEIGHT_SHELF_HZ, K_WEIGHT_SHELF_GAIN_DB);
       const highpassCoeffs = createHighPassBiquad(renderedBuffer.sampleRate, K_WEIGHT_HIGHPASS_HZ, K_WEIGHT_HIGHPASS_Q);
@@ -2690,7 +2654,7 @@
       const sliceCount = Math.floor(renderedBuffer.length / sliceSamples);
       if (sliceCount === 0) {
         const floorLufs = LUFS_OFFSET_DB + 10 * Math.log10(LUFS_FLOOR_POWER);
-        return { integratedLufs: floorLufs, maxMomentaryLufs: floorLufs, spectrum: spectrum };
+        return { integratedLufs: floorLufs, maxMomentaryLufs: floorLufs, bandPower: bandPower };
       }
 
       const slicePowers = new Float64Array(sliceCount);
@@ -2759,7 +2723,7 @@
       return {
         integratedLufs: LUFS_OFFSET_DB + 10 * Math.log10(Math.max(LUFS_FLOOR_POWER, gatedMeanPower)),
         maxMomentaryLufs: LUFS_OFFSET_DB + 10 * Math.log10(Math.max(LUFS_FLOOR_POWER, maxMomentaryPower)),
-        spectrum: spectrum,
+        bandPower: bandPower,
       };
     });
   }
@@ -2801,9 +2765,9 @@
       kShelfGainDb: K_WEIGHT_SHELF_GAIN_DB,
       kHighpassHz: K_WEIGHT_HIGHPASS_HZ,
       kHighpassQ: K_WEIGHT_HIGHPASS_Q,
-      spectrumFftSize: SPECTRUM_FFT_SIZE,
-      isoThirdOctaveHz: ISO_THIRD_OCTAVE_HZ,
-      spectrumRangeDb: SPECTRUM_RANGE_DB,
+      bandPowerLowMidHz: BAND_POWER_LOW_MID_HZ,
+      bandPowerMidHighHz: BAND_POWER_MID_HIGH_HZ,
+      bandPowerRangeDb: BAND_POWER_RANGE_DB,
       offlineRandomSeed: OFFLINE_RENDER_RANDOM_SEED,
     };
     // dsp-worklet.js runs in the AudioWorklet scope, where this engine cannot read it, so the
@@ -2830,7 +2794,8 @@
       createGuitarBodyImpulseBuffer.toString(),
       computeStepOffset.toString(),
       renderSongOffline.toString(),
-      computeNormalizedSpectrum.toString(),
+      createLowPassBiquad.toString(),
+      computeBandPowerOverTime.toString(),
       measureSongLevels.toString(),
     ].join('\n').replace(/\r\n/g, '\n');
     cachedEngineHash = hashStringFnv1a(dspSources);

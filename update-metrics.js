@@ -97,8 +97,7 @@ function loadSongsAndHashes(songsDir, songFiles) {
       && cached.songHash === expected.songHash
       && typeof cached.integratedLufs === 'number'
       && typeof cached.maxMomentaryLufs === 'number'
-      && Array.isArray(cached.spectrum)
-      && cached.spectrum.length === 31
+      && isBandPowerGrid(cached.bandPower, song.totalBars)
     );
     return {
       id: song.id,
@@ -110,6 +109,19 @@ function loadSongsAndHashes(songsDir, songFiles) {
       isCurrent: isCurrent,
     };
   });
+}
+
+// A band power grid holds one [low, mid, high] triple per bar of the song.
+function isBandPowerGrid(value, totalBars) {
+  return Array.isArray(value)
+    && value.length === totalBars
+    && value.every(function (slice) {
+      return Array.isArray(slice) && slice.length === 3 && slice.every(Number.isFinite);
+    });
+}
+
+function formatBandPower(bandPower) {
+  return '[' + bandPower.map(function (slice) { return '[' + slice.join(', ') + ']'; }).join(', ') + ']';
 }
 
 function buildMeasureHtml(fileName, songId, instrumentFiles) {
@@ -137,7 +149,7 @@ function buildMeasureHtml(fileName, songId, instrumentFiles) {
     '      songHash: hashes.songHash,',
     '      integratedLufs: Number(levels.integratedLufs.toFixed(1)),',
     '      maxMomentaryLufs: Number(levels.maxMomentaryLufs.toFixed(1)),',
-    '      spectrum: levels.spectrum,',
+    '      bandPower: levels.bandPower,',
     '    }),',
     '  });',
     '}()).catch(function (err) {',
@@ -335,7 +347,7 @@ function writeMetricsIntoSongFile(filePath, measurement) {
     + '\', songHash: \'' + measurement.songHash
     + '\', integratedLufs: ' + measurement.integratedLufs.toFixed(1)
     + ', maxMomentaryLufs: ' + measurement.maxMomentaryLufs.toFixed(1)
-    + ', spectrum: [' + measurement.spectrum.join(', ') + '] },';
+    + ', bandPower: ' + formatBandPower(measurement.bandPower) + ' },';
 
   const existingPattern = /^[ \t]*metrics:\s*\{[^\r\n]*\},?[ \t]*\r?\n/m;
   if (existingPattern.test(original)) {
@@ -405,7 +417,7 @@ async function main() {
   await measureSongsInBrowser(browserPath, options.songsDir, staleEntries, options.concurrency, function (item) {
     const filePath = path.join(options.songsDir, fileById[item.id]);
     writeMetricsIntoSongFile(filePath, item);
-    console.log('UPDATED: ' + item.id + ' engineHash=' + item.engineHash + ' songHash=' + item.songHash + ' LUFS-I=' + item.integratedLufs.toFixed(1) + ' LUFS-M=' + item.maxMomentaryLufs.toFixed(1) + ' spectrum=[' + item.spectrum.join(',') + ']');
+    console.log('UPDATED: ' + item.id + ' engineHash=' + item.engineHash + ' songHash=' + item.songHash + ' LUFS-I=' + item.integratedLufs.toFixed(1) + ' LUFS-M=' + item.maxMomentaryLufs.toFixed(1));
   });
 }
 

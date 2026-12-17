@@ -413,7 +413,7 @@
       text-align: right;
     }
 
-    .col-spectrum {
+    .col-band-power {
       text-align: left;
     }
 
@@ -594,14 +594,22 @@
       border-color: var(--accent);
     }
 
-    .spectrum-svg {
+    .band-power-svg {
       display: block;
       width: 93px;
       height: 20px;
     }
 
-    .spectrum-bar {
+    .band-power-bar.band-low {
       fill: var(--accent);
+    }
+
+    .band-power-bar.band-mid {
+      fill: var(--ok);
+    }
+
+    .band-power-bar.band-high {
+      fill: var(--danger);
     }
 
     @media (max-width: 720px) {
@@ -1019,7 +1027,7 @@
             <th class="col-bpm">KB</th>
             <th class="col-bpm" title="Integrated Loudness (ITU-R BS.1770-4 / EBU R128): perceived overall loudness of the whole track in LUFS. 0 is full scale; closer to 0 is louder (streaming targets about -14 LUFS).">LUFS-I</th>
             <th class="col-bpm" title="Momentary Max Loudness (ITU-R BS.1770-4 / EBU R128): loudest 0.4-second window in the track in LUFS. Captures sudden loud bursts; closer to 0 is louder.">LUFS-M</th>
-            <th class="col-spectrum" title="ISO 266 / IEC 61260 31-band 1/3-octave spectrum from 20 Hz (left) to 20 kHz (right), averaged over the whole song and normalized vertically to each song's peak band (48 dB range).">1/3-Oct</th>
+            <th class="col-band-power" title="Power over time: one stacked bar per bar of the song from start (left) to end (right), each of lows below 250 Hz (blue), mids from 250 Hz to 4 kHz (green), and highs above 4 kHz (red), over a 48 dB range below the song's loudest band in any bar.">Power</th>
             <th class="col-action">Loop</th>
             <th class="col-action">Inst</th>
             <th class="col-action">Share</th>
@@ -1142,7 +1150,7 @@
       const sizeCells = [];
       const integratedLufsCells = [];
       const surpriseLufsCells = [];
-      const spectrumCells = [];
+      const bandPowerCells = [];
 
       let activeShareTarget = null;
       let activeInstTarget = null;
@@ -1910,9 +1918,9 @@
           surpriseLufsCell.className = 'col-bpm col-spec';
           surpriseLufsCell.setAttribute('data-label', 'LUFS-M');
 
-          const spectrumCell = document.createElement('td');
-          spectrumCell.className = 'col-spectrum col-spec';
-          spectrumCell.setAttribute('data-label', '1/3-Oct');
+          const bandPowerCell = document.createElement('td');
+          bandPowerCell.className = 'col-band-power col-spec';
+          bandPowerCell.setAttribute('data-label', 'Power');
 
           const actionCell = document.createElement('td');
           actionCell.className = 'col-action col-play';
@@ -1985,7 +1993,7 @@
           tableRow.appendChild(sizeCell);
           tableRow.appendChild(integratedLufsCell);
           tableRow.appendChild(surpriseLufsCell);
-          tableRow.appendChild(spectrumCell);
+          tableRow.appendChild(bandPowerCell);
           tableRow.appendChild(actionCell);
           tableRow.appendChild(instCell);
           tableRow.appendChild(shareCell);
@@ -1999,7 +2007,7 @@
           sizeCells.push(sizeCell);
           integratedLufsCells.push(integratedLufsCell);
           surpriseLufsCells.push(surpriseLufsCell);
-          spectrumCells.push(spectrumCell);
+          bandPowerCells.push(bandPowerCell);
           fragment.appendChild(tableRow);
         }
         songTableBody.appendChild(fragment);
@@ -2352,28 +2360,49 @@
         }, 120);
       }
 
-      function renderSpectrumSvg(spectrumValues) {
+      const BAND_POWER_CLASSES = ['band-low', 'band-mid', 'band-high'];
+
+      // Draws one stacked bar per bar of the song: lows at the bottom, then mids, then highs, each
+      // band taking up to a third of the height. Songs run from 4 to about 80 bars, so the gap
+      // between bars shrinks with them to keep every bar visible in the fixed width.
+      function renderBandPowerSvg(bandPower) {
         const svgNs = 'http://www.w3.org/2000/svg';
         const svgWidth = 93;
         const svgHeight = 20;
-        const barStep = svgWidth / spectrumValues.length;
-        const barWidth = Math.max(1, barStep - 1);
+        const barStep = svgWidth / bandPower.length;
+        const barWidth = barStep - Math.min(1, barStep * 0.3);
+        const bandHeightScale = svgHeight / (BAND_POWER_CLASSES.length * 100);
         const svg = document.createElementNS(svgNs, 'svg');
-        svg.setAttribute('class', 'spectrum-svg');
+        svg.setAttribute('class', 'band-power-svg');
         svg.setAttribute('viewBox', '0 0 ' + svgWidth + ' ' + svgHeight);
-        svg.setAttribute('aria-label', 'ISO 266 1/3-octave 20 Hz to 20 kHz spectrum');
-        for (let bandIndex = 0; bandIndex < spectrumValues.length; bandIndex++) {
-          const pct = Math.max(0, Math.min(100, spectrumValues[bandIndex]));
-          const barHeight = Math.max(1, (pct / 100) * svgHeight);
-          const rect = document.createElementNS(svgNs, 'rect');
-          rect.setAttribute('class', 'spectrum-bar');
-          rect.setAttribute('x', (bandIndex * barStep).toFixed(1));
-          rect.setAttribute('y', (svgHeight - barHeight).toFixed(1));
-          rect.setAttribute('width', barWidth.toFixed(1));
-          rect.setAttribute('height', barHeight.toFixed(1));
-          svg.appendChild(rect);
+        svg.setAttribute('aria-label', 'Low, mid, and high band power over the song');
+        for (let sliceIndex = 0; sliceIndex < bandPower.length; sliceIndex++) {
+          let stackTop = svgHeight;
+          for (let bandIndex = 0; bandIndex < BAND_POWER_CLASSES.length; bandIndex++) {
+            const pct = Math.max(0, Math.min(100, bandPower[sliceIndex][bandIndex]));
+            const barHeight = pct * bandHeightScale;
+            if (barHeight <= 0) {
+              continue;
+            }
+            stackTop -= barHeight;
+            const rect = document.createElementNS(svgNs, 'rect');
+            rect.setAttribute('class', 'band-power-bar ' + BAND_POWER_CLASSES[bandIndex]);
+            rect.setAttribute('x', (sliceIndex * barStep).toFixed(2));
+            rect.setAttribute('y', stackTop.toFixed(2));
+            rect.setAttribute('width', barWidth.toFixed(2));
+            rect.setAttribute('height', barHeight.toFixed(2));
+            svg.appendChild(rect);
+          }
         }
         return svg;
+      }
+
+      function isBandPowerGrid(value, totalBars) {
+        return Array.isArray(value)
+          && value.length === totalBars
+          && value.every(function (slice) {
+            return Array.isArray(slice) && slice.length === BAND_POWER_CLASSES.length && slice.every(Number.isFinite);
+          });
       }
 
       function populateSongLevels() {
@@ -2393,8 +2422,7 @@
             && cached.songHash === expected.songHash
             && typeof cached.integratedLufs === 'number'
             && typeof cached.maxMomentaryLufs === 'number'
-            && Array.isArray(cached.spectrum)
-            && cached.spectrum.length > 0) {
+            && isBandPowerGrid(cached.bandPower, song.totalBars)) {
             validated[songIndex] = cached;
             integratedValues.push(cached.integratedLufs);
             momentaryValues.push(cached.maxMomentaryLufs);
@@ -2423,16 +2451,16 @@
               + momentaryCluster + '; catalog median ' + momentaryMedian.toFixed(1)
               + ' +/- ' + LUFS_CLUSTER_HALF_BAND_LU.toFixed(1) + ' LU).';
 
-            spectrumCells[songIndex].textContent = '';
-            spectrumCells[songIndex].appendChild(renderSpectrumSvg(cached.spectrum));
-            spectrumCells[songIndex].title = '20 Hz to 20 kHz normalized: [' + cached.spectrum.join(', ') + ']';
+            bandPowerCells[songIndex].textContent = '';
+            bandPowerCells[songIndex].appendChild(renderBandPowerSvg(cached.bandPower));
+            bandPowerCells[songIndex].title = 'Low, mid, and high power in each of the song\'s ' + cached.bandPower.length + ' bars.';
           } else {
             const label = songs[songIndex].metrics ? 'Stale' : 'Not available';
             applyMetricClusterClass(integratedLufsCells[songIndex], 0, null, LUFS_CLUSTER_HALF_BAND_LU);
             applyMetricClusterClass(surpriseLufsCells[songIndex], 0, null, LUFS_CLUSTER_HALF_BAND_LU);
             setTextIfChanged(integratedLufsCells[songIndex], label);
             setTextIfChanged(surpriseLufsCells[songIndex], label);
-            setTextIfChanged(spectrumCells[songIndex], label);
+            setTextIfChanged(bandPowerCells[songIndex], label);
           }
         }
       }
@@ -2469,7 +2497,7 @@
         sizeCells.length = 0;
         integratedLufsCells.length = 0;
         surpriseLufsCells.length = 0;
-        spectrumCells.length = 0;
+        bandPowerCells.length = 0;
         songScriptUrls.length = 0;
         songShareUrls.length = 0;
         songFileSizesBytes.length = 0;

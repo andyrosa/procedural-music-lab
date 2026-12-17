@@ -25,8 +25,8 @@ async function render(patch, notes, bars = 1) {
       sections: [{ name: 'test', bars, tracks: ['phrase'] }],
     },
   });
-  const { integratedLufs, spectrum } = await AudioEngine.measureSongLevels(0);
-  if (!Number.isFinite(integratedLufs) || !spectrum.every(Number.isFinite)) throw Error('Non-finite output');
+  const { integratedLufs, bandPower } = await AudioEngine.measureSongLevels(0);
+  if (!Number.isFinite(integratedLufs) || !bandPower.flat().every(Number.isFinite)) throw Error('Non-finite output');
   return integratedLufs;
 }
 
