@@ -140,14 +140,24 @@
   const TRIANGLE_TOP_Y = 1.36;
   // Keeps the triangle beside the player's head and chest instead of in front of them.
   const TRIANGLE_SIDE_SHIFT = 0.14;
-  // An agogo player holds the bells' handle in the left hand and strikes with a stick in the right hand. apex: the
-  // narrow end of a bell, relative to the grip. beater: from the right hand to the tip of the stick.
+  // An agogo player holds the bells' handle in the left hand and strikes with a stick in the right hand. The bells fan
+  // out from the handle, highest on the player's left, and a lower bell is larger. grip: where the hand holds the
+  // handle. beater: from the right hand to the tip of the stick.
   const AGOGO = {
     grip: [0.14, 1.02, 0.34],
     beater: [0.2, 0.03, 0.05],
-    high: { apex: [0.035, 0.07, 0], axis: [0.3, 1, 0], length: 0.13, mouthRadius: 0.032 },
-    low: { apex: [-0.035, 0.07, 0], axis: [-0.3, 1, 0], length: 0.17, mouthRadius: 0.042 },
+    apexSpacing: 0.07,
+    apexHeight: 0.07,
+    maxTilt: 0.3,
+    highestLength: 0.13,
+    lengthRange: 0.04,
+    highestMouthRadius: 0.032,
+    mouthRadiusRange: 0.01,
   };
+  // A bell without notes is one of the two bells of a common agogo.
+  const UNPITCHED_AGOGO_BELLS = ['high', 'low'];
+  const AGOGO_STYLE = 'agogo';
+  const AGOGO_PITCHED_STYLE = 'agogoPitched';
 
   function clamp(value, low, high) {
     return Math.max(low, Math.min(high, value));
@@ -225,10 +235,14 @@
   // --- Which performer plays which instrument ---
 
   // The order of the tests matters: rideBell and cowbell belong to the drum kit, and marimba contains "rim".
+  function isPitched(instrument) {
+    return instrument.notes.some(function (note) { return note.midi !== null; });
+  }
+
   function classifyInstrument(instrument) {
     const name = instrument.name.toLowerCase();
     const sourceType = instrument.sourceType;
-    const isPitched = instrument.notes.some(function (note) { return note.midi !== null; });
+    const hasPitches = isPitched(instrument);
     if (/shaker|tamb|clap|conga|bongo|block|frame|talking|surdo|clave|guiro|skin|agogo/.test(name)) { return 'percussion'; }
     if (/bass(?!drum)|808/.test(name)) { return 'bass'; }
     if (/marimba|vibra|xylo|glock|mallet/.test(name)) { return 'mallet'; }
@@ -236,14 +250,14 @@
     if (/voice|vocal|vox|choir|sing|whistle/.test(name)) { return 'vocal'; }
     if (/horn|brass|trumpet|trombone|sax|flute/.test(name)) { return 'horn'; }
     // A bell without notes has no place on a mallet instrument's keys, so it is a percussionist's agogo bell.
-    if (/bell|chime/.test(name)) { return isPitched ? 'mallet' : 'percussion'; }
+    if (/bell|chime/.test(name)) { return hasPitches ? 'mallet' : 'percussion'; }
     if (sourceType === 'bankPiano' || /grand/.test(name)) { return 'piano'; }
     if (/piano|organ|rhodes|clav|synth|pad|arp|keys/.test(name)) { return 'keys'; }
     if (/guitar|banjo|kora|steel|twang|ukulele|mandolin/.test(name)) { return 'guitar'; }
     if (sourceType === 'waveguideBass') { return 'bass'; }
     if (['karplus', 'acousticGuitar', 'electricLead'].includes(sourceType)) { return 'guitar'; }
     if (sourceType === 'metal') { return 'drums'; }
-    if (sourceType === 'modal') { return isPitched ? 'mallet' : 'percussion'; }
+    if (sourceType === 'modal') { return hasPitches ? 'mallet' : 'percussion'; }
     return 'keys';
   }
 
@@ -340,7 +354,9 @@
       const kind = classifyInstrument(instrument);
       // An agogo player needs both hands for the bells, so an agogo gets a percussionist of its own.
       const isAgogo = kind === 'percussion' && percussionPieceFor(instrument.name) === 'agogo';
-      const style = kind === 'guitar' ? guitarStyle(instrument) : (isAgogo ? 'agogo' : kind);
+      // A pitched agogo has a bell for each note, so it does not share a player with the two-bell kind.
+      const agogoStyle = isPitched(instrument) ? AGOGO_PITCHED_STYLE : AGOGO_STYLE;
+      const style = kind === 'guitar' ? guitarStyle(instrument) : (isAgogo ? agogoStyle : kind);
       const steps = occupiedSteps(instrument);
       let performer = performers.find(function (candidate) {
         return candidate.kind === kind && candidate.style === style && canShare(candidate, instrument, steps);
@@ -581,29 +597,62 @@
     performer.hands = assignHands(handHits, stepSeconds);
   }
 
-  function agogoBellPoint(bell, alongLength, outward) {
-    const axis = normalize(bell.axis);
-    const side = normalize(cross(axis, [0, 0, 1]));
-    return add(add(add(AGOGO.grip, bell.apex), scale(axis, alongLength)), scale(side, outward));
+  function isAgogoStyle(style) {
+    return style === AGOGO_STYLE || style === AGOGO_PITCHED_STYLE;
   }
 
-  // The bell is the low one when its instrument's name contains "low", such as lowBell.
-  function choreographAgogo(performer, notes, stepSeconds) {
-    performer.agogoHits = { high: [], low: [] };
+  // rank 0 is the highest bell.
+  function agogoBell(key, rank, bellCount) {
+    const lowness = bellCount > 1 ? rank / (bellCount - 1) : 0;
+    return {
+      key: key,
+      apex: add(AGOGO.grip, [AGOGO.apexSpacing * ((bellCount - 1) / 2 - rank), AGOGO.apexHeight, 0]),
+      axis: normalize([AGOGO.maxTilt * (1 - 2 * lowness), 1, 0]),
+      length: AGOGO.highestLength + AGOGO.lengthRange * lowness,
+      mouthRadius: AGOGO.highestMouthRadius + AGOGO.mouthRadiusRange * lowness,
+      hits: [],
+    };
+  }
+
+  function agogoBellPoint(bell, alongLength, outward) {
+    const side = normalize(cross(bell.axis, [0, 0, 1]));
+    return add(add(bell.apex, scale(bell.axis, alongLength)), scale(side, outward));
+  }
+
+  // A pitched agogo has a bell for each pitch that it plays, muted or not, so that muting does not change the
+  // instrument. Without notes, a bell is the low one when its instrument's name contains "low", such as lowBell.
+  function agogoBellKey(performer, note) {
+    if (performer.style === AGOGO_PITCHED_STYLE) {
+      return note.midi;
+    }
+    return /low/i.test(note.instrument) ? 'low' : 'high';
+  }
+
+  function choreographAgogo(performer, notes) {
+    let keys = UNPITCHED_AGOGO_BELLS;
+    if (performer.style === AGOGO_PITCHED_STYLE) {
+      const pitches = new Set();
+      performer.instruments.forEach(function (instrument) {
+        instrument.notes.forEach(function (note) { pitches.add(note.midi); });
+      });
+      keys = Array.from(pitches).sort(function (first, second) { return second - first; });
+    }
+    performer.agogoBells = keys.map(function (key, rank) { return agogoBell(key, rank, keys.length); });
     const hits = notes.map(function (note) {
-      const bellName = /low/i.test(note.instrument) ? 'low' : 'high';
-      const bell = AGOGO[bellName];
-      const strikePoint = agogoBellPoint(bell, bell.length * 0.85, -bell.mouthRadius * Math.sign(bell.axis[0]));
+      const bellKey = agogoBellKey(performer, note);
+      const bell = performer.agogoBells.find(function (candidate) { return candidate.key === bellKey; });
+      const outward = bell.axis[0] >= 0 ? -bell.mouthRadius : bell.mouthRadius;
+      const strikePoint = agogoBellPoint(bell, bell.length * 0.85, outward);
       const hit = makeHit(note, subtract(strikePoint, AGOGO.beater), { beater: AGOGO.beater, liftAxis: [-0.6, 0.6, 0] });
-      performer.agogoHits[bellName].push(hit);
+      bell.hits.push(hit);
       return hit;
     });
     performer.hands = [hits, []];
   }
 
   function choreographPercussion(performer, notes, stepSeconds) {
-    if (performer.style === 'agogo') {
-      choreographAgogo(performer, notes, stepSeconds);
+    if (isAgogoStyle(performer.style)) {
+      choreographAgogo(performer, notes);
       return;
     }
     const pieceNames = performer.instruments.map(function (instrument) { return instrument.name; })
@@ -1140,22 +1189,19 @@
   }
 
   function drawAgogo(group, performer, clock) {
-    const apexes = ['high', 'low'].map(function (bellName) {
-      const bell = AGOGO[bellName];
-      const flash = flashLevel(performer.agogoHits[bellName], clock);
-      const axis = normalize(bell.axis);
-      const apex = add(AGOGO.grip, bell.apex);
-      const mouth = circlePoints(agogoBellPoint(bell, bell.length, 0), bell.mouthRadius, axis, 16);
-      const narrowEnd = circlePoints(apex, bell.mouthRadius * 0.3, axis, 16);
+    const hub = add(AGOGO.grip, [0, 0.03, 0]);
+    performer.agogoBells.forEach(function (bell) {
+      const flash = flashLevel(bell.hits, clock);
+      const mouth = circlePoints(agogoBellPoint(bell, bell.length, 0), bell.mouthRadius, bell.axis, 16);
+      const narrowEnd = circlePoints(bell.apex, bell.mouthRadius * 0.3, bell.axis, 16);
       group.prism(mouth, narrowEnd, mixColor(COLOR_METAL, COLOR_HIT_FLASH, flash), COLOR_OUTLINE, 0.02);
-      return apex;
+      group.line([bell.apex, hub], 0.012, COLOR_METAL, null, 0.02);
     });
-    group.line([apexes[0], add(AGOGO.grip, [0, 0.03, 0]), apexes[1]], 0.012, COLOR_METAL, null, 0.02);
     group.line([AGOGO.grip, add(AGOGO.grip, [0, -0.06, 0])], 0.018, COLOR_METAL, null, 0.02);
   }
 
   function drawPercussionist(group, performer, clock) {
-    if (performer.style === 'agogo') {
+    if (isAgogoStyle(performer.style)) {
       drawAgogo(group, performer, clock);
     } else {
       performer.pieces.forEach(function (piece) { drawPercussionPiece(group, piece, performer, clock); });
@@ -1163,7 +1209,7 @@
     const pose = bodyPose(performer, clock, STANDING_HIP_Y, 0);
     pose.armBias = ARM_BIAS_OVER_SURFACE;
     pose.hands = [-1, 1].map(function (side, handIndex) {
-      if (performer.style === 'agogo' && handIndex === 1) {
+      if (isAgogoStyle(performer.style) && handIndex === 1) {
         return AGOGO.grip;
       }
       const motion = handMotion(performer.hands[handIndex], clock, [side * 0.24, 1.0, 0.24], 0.17, 0.05);

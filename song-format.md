@@ -64,7 +64,7 @@ Each entry under `instruments.<name>` defines a synthesizer patch.
 
 The performance view gives each instrument to a stick figure by the instrument's name, such as `bass`, `leadGuitar`, `organ`, `horn`, or `snare`, and by its source type when the name does not match a known instrument (`classifyInstrument` in [performance-view.js](performance-view.js)).
 A percussionist plays a triangle, bongo, wood block, or clave when the instrument's name contains `triang`, `bongo`, `block` or `wood`, or `clave`, and a conga otherwise (`percussionPieceFor`). All triangle sounds of one percussionist share one triangle.
-An instrument named `agogo`, or named `bell` without notes, is one bell of an agogo, which a percussionist of its own holds and strikes; the low bell plays an instrument whose name contains `low`, such as `lowBell`, and the high bell plays the others.
+An instrument named `agogo`, or named `bell` without notes, is played on an agogo, which a percussionist of its own holds and strikes. An agogo with notes, such as `agogo4`, has one bell for each pitch it plays, smaller for higher pitches. An agogo without notes has two bells: the low bell plays an instrument whose name contains `low`, such as `lowBell`, and the high bell plays the others.
 
 ### Built-in Presets
 
