@@ -1726,7 +1726,11 @@
         shareMenu.style.top = Math.round(topPos) + 'px';
       }
 
-      function copyLink(urlText, feedbackButton, idleLabel) {
+      function showShareIcon(shareButton) {
+        shareButton.replaceChildren(createActionIconSvg('share'));
+      }
+
+      function copyLink(urlText, feedbackButton, showIdleContent) {
         if (!urlText) {
           showError('Cannot copy a share link for a local folder. Open the sheet or the performance, download the MP3 or the sheet, or load the songs from a public GitHub repo.');
           return;
@@ -1750,7 +1754,7 @@
           setTextIfChanged(feedbackButton, 'Copied');
           window.setTimeout(function () {
             if (!feedbackButton.disabled) {
-              setTextIfChanged(feedbackButton, idleLabel);
+              showIdleContent(feedbackButton);
             }
           }, 1200);
         }).catch(function (copyError) {
@@ -1767,7 +1771,7 @@
         const boundButton = activeShareTarget.button;
         closeShareMenu();
         clearError();
-        copyLink(buildSongShareUrl(boundIndex, boundSong, true, ''), boundButton, 'Share');
+        copyLink(buildSongShareUrl(boundIndex, boundSong, true, ''), boundButton, showShareIcon);
       });
 
       shareMenuPerformanceLink.addEventListener('click', function () {
@@ -1779,7 +1783,7 @@
         const boundButton = activeShareTarget.button;
         closeShareMenu();
         clearError();
-        copyLink(buildPerformanceShareUrl(boundIndex, boundSong, window.PerformanceView.DEFAULT_CAMERA), boundButton, 'Share');
+        copyLink(buildPerformanceShareUrl(boundIndex, boundSong, window.PerformanceView.DEFAULT_CAMERA), boundButton, showShareIcon);
       });
 
       shareMenuOpenPerformance.addEventListener('click', function () {
@@ -1801,7 +1805,9 @@
 
       performanceCopyLinkBtn.addEventListener('click', function () {
         clearError();
-        copyLink(buildPerformanceShareUrl(performanceSongIndex, audioEngine.SONGS[performanceSongIndex], performanceView.getCamera()), performanceCopyLinkBtn, 'Copy performance link');
+        copyLink(buildPerformanceShareUrl(performanceSongIndex, audioEngine.SONGS[performanceSongIndex], performanceView.getCamera()), performanceCopyLinkBtn, function (copyButton) {
+          setTextIfChanged(copyButton, 'Copy performance link');
+        });
       });
 
       performanceCloseBtn.addEventListener('click', function () {
@@ -1837,7 +1843,7 @@
           showError('MP3 export failed: ' + (renderError && renderError.message ? renderError.message : String(renderError)));
         }).finally(function () {
           boundButton.disabled = false;
-          setTextIfChanged(boundButton, 'Share');
+          showShareIcon(boundButton);
         });
       });
 
@@ -2296,7 +2302,7 @@
           shareCell.className = 'col-action col-share';
           const shareButton = document.createElement('button');
           shareButton.type = 'button';
-          shareButton.appendChild(createActionIconSvg('share'));
+          showShareIcon(shareButton);
           shareButton.title = 'Share link, MP3, sheet music, or performance for ' + song.title;
           shareButton.setAttribute('aria-label', shareButton.title);
           shareButton.setAttribute('aria-haspopup', 'menu');
