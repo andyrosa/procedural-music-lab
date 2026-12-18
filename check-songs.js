@@ -8,7 +8,7 @@ const SONGS_DIR_OPTION = '--songs-dir';
 const PAGE_OPTION = '--page';
 const USAGE = 'Usage: node check-songs.js [' + SONGS_DIR_OPTION + ' <directory>] [' + PAGE_OPTION + ' <html file>]';
 const HTML_COMMENT = /<!--[\s\S]*?-->/g;
-const PRESET_SCRIPT = /<script\b[^>]*\bsrc\s*=\s*["'](?:[^"']*\/)?instruments\/([^"'/?#]+\.js)["']/gi;
+const PRESET_SCRIPT = /<script\b[^>]*\ssrc\s*=\s*["'](?:[^"']*\/)?instruments\/([^"'/?#]+\.js)(?:[?#][^"']*)?["']/gi;
 
 function readOptions(args) {
   const options = { [SONGS_DIR_OPTION]: null, [PAGE_OPTION]: null };

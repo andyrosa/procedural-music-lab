@@ -10,43 +10,27 @@ function listSongs(dir) {
 }
 
 function createSongLoader() {
-  const sandbox = {
-    window: {},
-    Math: Math,
-    Float32Array: Float32Array,
-    Float64Array: Float64Array,
-    Map: Map,
-    Promise: Promise,
-    Number: Number,
-    Object: Object,
-    Array: Array,
-    String: String,
-    Boolean: Boolean,
-    Error: Error,
-    setTimeout: setTimeout,
-    clearTimeout: clearTimeout,
-    setInterval: setInterval,
-    clearInterval: clearInterval,
-  };
-  sandbox.window = sandbox;
-  sandbox.globalThis = sandbox;
-  const context = vm.createContext(sandbox);
+  const context = vm.createContext({
+    Math, Float32Array, Float64Array, Map, Promise, Number, Object, Array, String, Boolean, Error,
+    setTimeout, clearTimeout, setInterval, clearInterval,
+  });
+  context.window = context;
 
-  const engineSource = fs.readFileSync(path.join(__dirname, 'audio-engine.js'), 'utf8');
-  vm.runInContext(engineSource, context, { filename: 'audio-engine.js' });
-  const workletSource = fs.readFileSync(path.join(__dirname, 'dsp-worklet.js'), 'utf8');
-  vm.runInContext(workletSource, context, { filename: 'dsp-worklet.js' });
-  const engine = sandbox.AudioEngine;
+  function runScript(file) {
+    vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
+  }
+
+  runScript(path.join(__dirname, 'audio-engine.js'));
+  runScript(path.join(__dirname, 'dsp-worklet.js'));
+  const engine = context.AudioEngine;
   // The file in instruments/ that registers each preset and each meta instrument.
   const presetFiles = new Map();
   const registerPreset = engine.registerPreset;
   const registerInstrument = engine.registerInstrument;
   const instrumentsDir = path.join(__dirname, 'instruments');
   if (fs.existsSync(instrumentsDir)) {
-    const instFiles = fs.readdirSync(instrumentsDir).filter(function (name) { return name.endsWith('.js'); }).sort();
-    for (let instIdx = 0; instIdx < instFiles.length; instIdx++) {
-      const instFile = instFiles[instIdx];
-      const instSource = fs.readFileSync(path.join(instrumentsDir, instFile), 'utf8');
+    const instFiles = fs.readdirSync(instrumentsDir).filter(name => name.endsWith('.js')).sort();
+    for (const instFile of instFiles) {
       engine.registerPreset = function (presetName, patchDef) {
         registerPreset(presetName, patchDef);
         presetFiles.set(presetName, instFile);
@@ -55,7 +39,7 @@ function createSongLoader() {
         registerInstrument(instrumentName, instrumentDef);
         presetFiles.set(instrumentName, instFile);
       };
-      vm.runInContext(instSource, context, { filename: 'instruments/' + instFile });
+      runScript(path.join(instrumentsDir, instFile));
     }
   }
   engine.registerPreset = registerPreset;
@@ -73,7 +57,7 @@ function createSongLoader() {
 
   function load(file) {
     const before = engine.SONGS.length;
-    vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
+    runScript(file);
     if (engine.SONGS.length !== before + 1) {
       throw new Error('Expected ' + file + ' to register exactly one song.');
     }

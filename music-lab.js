@@ -29,7 +29,7 @@
   let localCatalogText = null;
   let activeSourceKind = 'builtin';
   let activeCatalogParam = requestedCatalogParam || '';
-  let activeGhParam = requestedGhParam || '';
+  let loadingSource = false;
   const songSources = [];
   const activeBlobUrls = [];
 
@@ -271,12 +271,7 @@
     setTextIfChanged(totalTime, formatTime(Math.round(loopDuration)));
 
     const nextTitle = playerState.title || '';
-    // Older cached engines provide elapsed time and tempo but no bar number.
-    const barNumber = playerState.barNumber ?? Math.min(
-      audioEngine.SONGS[playerState.songIndex].totalBars,
-      Math.floor(rawProgress / (4 * 60 / playerState.bpm)) + 1
-    );
-    const nextSection = 'Bar ' + barNumber
+    const nextSection = 'Bar ' + playerState.barNumber
       + (playerState.sectionLabel ? ' · ' + playerState.sectionLabel : '');
 
     setTextIfChanged(statusTitle, nextTitle);
@@ -466,7 +461,7 @@
       return;
     }
     applyChange(pageUrl.searchParams);
-    window.history.replaceState(null, '', pageUrl.href);
+    replacePageAddress(pageUrl);
   }
 
   function selectCamera(cameraId) {
@@ -603,45 +598,33 @@
     });
   }
 
-  shareMenuLink.addEventListener('click', function () {
-    if (!activeShareTarget) {
-      return;
-    }
-    const boundIndex = activeShareTarget.songIndex;
-    const boundSong = activeShareTarget.song;
-    const boundButton = activeShareTarget.button;
-    closeShareMenu();
-    clearError();
-    copyLink(buildSongShareUrl(boundIndex, boundSong, true, ''), boundButton, showShareIcon);
+  function onShareAction(control, action) {
+    control.addEventListener('click', function (event) {
+      if (!activeShareTarget) {
+        event.preventDefault();
+        return;
+      }
+      const target = activeShareTarget;
+      closeShareMenu();
+      clearError();
+      action(target, event);
+    });
+  }
+
+  onShareAction(shareMenuLink, function ({ songIndex, song, button }) {
+    copyLink(buildSongShareUrl(songIndex, song, true, ''), button, showShareIcon);
   });
 
-  shareMenuPerformanceLink.addEventListener('click', function () {
-    if (!activeShareTarget) {
-      return;
-    }
-    const boundIndex = activeShareTarget.songIndex;
-    const boundSong = activeShareTarget.song;
-    const boundButton = activeShareTarget.button;
-    closeShareMenu();
-    clearError();
-    copyLink(buildPerformanceShareUrl(boundIndex, boundSong, window.PerformanceView.DEFAULT_CAMERA, false), boundButton, showShareIcon);
+  onShareAction(shareMenuPerformanceLink, function ({ songIndex, song, button }) {
+    const url = buildPerformanceShareUrl(songIndex, song, window.PerformanceView.DEFAULT_CAMERA, false);
+    copyLink(url, button, showShareIcon);
   });
 
-  shareMenuOpenPerformance.addEventListener('click', function () {
-    if (!activeShareTarget) {
-      return;
-    }
-    const boundIndex = activeShareTarget.songIndex;
-    closeShareMenu();
-    clearError();
-    const currentState = player.getState();
-    const isCurrentSong = currentState.songIndex === boundIndex;
-    if (isCurrentSong && currentState.paused) {
-      player.resume();
-    } else if (!isCurrentSong || !currentState.playing) {
-      player.play(boundIndex);
-    }
-    openPerformanceView(boundIndex, window.PerformanceView.DEFAULT_CAMERA);
+  onShareAction(shareMenuOpenPerformance, function ({ songIndex }) {
+    const state = player.getState();
+    if (state.songIndex === songIndex && state.paused) player.resume();
+    else if (state.songIndex !== songIndex || !state.playing) player.play(songIndex);
+    openPerformanceView(songIndex, window.PerformanceView.DEFAULT_CAMERA);
   });
 
   performanceCopyLinkBtn.addEventListener('click', function () {
@@ -657,86 +640,62 @@
     closePerformanceView();
   });
 
-  shareMenuMp3.addEventListener('click', function () {
-    if (!activeShareTarget) {
-      return;
-    }
-    const boundIndex = activeShareTarget.songIndex;
-    const boundSong = activeShareTarget.song;
-    const boundButton = activeShareTarget.button;
-    closeShareMenu();
-    clearError();
-    boundButton.disabled = true;
-    setTextIfChanged(boundButton, '...');
-    const mutedInstruments = player.getMutedInstruments(boundIndex);
-    const mp3FileName = buildMp3FileName(boundIndex, boundSong);
-    audioEngine.renderSongMp3Blob(boundIndex, mutedInstruments).then(function (mp3Blob) {
-      const objectUrl = URL.createObjectURL(mp3Blob);
-      const anchor = document.createElement('a');
-      anchor.href = objectUrl;
-      anchor.download = mp3FileName;
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      window.setTimeout(function () {
-        URL.revokeObjectURL(objectUrl);
-      }, 1000);
-    }).catch(function (renderError) {
-      showError('MP3 export failed: ' + (renderError && renderError.message ? renderError.message : String(renderError)));
-    }).finally(function () {
-      boundButton.disabled = false;
-      showShareIcon(boundButton);
-    });
-  });
+  const DOWNLOAD_URL_LIFETIME_MS = 1000;
 
-  shareMenuOpenSheet.addEventListener('click', function (clickEvent) {
-    if (!activeShareTarget) {
-      return;
+  function saveOrOpenBlob(blob, fileName) {
+    const anchor = document.createElement('a');
+    const download = fileName !== null;
+    const url = download ? URL.createObjectURL(blob) : trackBlob(blob);
+    anchor.href = url;
+    if (download) anchor.download = fileName;
+    else {
+      anchor.target = '_blank';
+      anchor.rel = 'noopener';
     }
-    const boundIndex = activeShareTarget.songIndex;
-    closeShareMenu();
-    clearError();
-    if (activeSourceKind !== 'folder') {
-      return;
-    }
-    clickEvent.preventDefault();
+    document.body.appendChild(anchor);
     try {
-      const htmlText = audioEngine.renderSongSheetMusicHtml(boundIndex);
-      const sheetBlob = new Blob([htmlText], { type: 'text/html;charset=utf-8' });
-      const objectUrl = URL.createObjectURL(sheetBlob);
-      activeBlobUrls.push(objectUrl);
-      const openedWindow = window.open(objectUrl, '_blank', 'noopener');
-      if (!openedWindow) {
-        showError('Browser blocked opening the sheet music tab. Allow pop-ups or download the sheet.');
-      }
-    } catch (sheetError) {
-      showError('Sheet open failed: ' + (sheetError && sheetError.message ? sheetError.message : String(sheetError)));
+      anchor.click();
+    } finally {
+      anchor.remove();
+      if (download) window.setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
+    }
+  }
+
+  onShareAction(shareMenuMp3, async function ({ songIndex, song, button }) {
+    button.disabled = true;
+    setTextIfChanged(button, '...');
+    try {
+      const muted = player.getMutedInstruments(songIndex);
+      const fileName = buildMp3FileName(songIndex, song);
+      saveOrOpenBlob(await audioEngine.renderSongMp3Blob(songIndex, muted), fileName);
+    } catch (error) {
+      showError('MP3 export failed: ' + (error.message || String(error)));
+    } finally {
+      button.disabled = false;
+      showShareIcon(button);
     }
   });
 
-  shareMenuSheet.addEventListener('click', function () {
-    if (!activeShareTarget) {
-      return;
-    }
-    const boundIndex = activeShareTarget.songIndex;
-    const boundSong = activeShareTarget.song;
-    closeShareMenu();
-    clearError();
+  function sheetBlob(songIndex) {
+    const html = audioEngine.renderSongSheetMusicHtml(songIndex);
+    return new Blob([html], { type: 'text/html;charset=utf-8' });
+  }
+
+  onShareAction(shareMenuOpenSheet, function ({ songIndex }, event) {
+    if (activeSourceKind !== 'folder') return;
+    event.preventDefault();
     try {
-      const htmlText = audioEngine.renderSongSheetMusicHtml(boundIndex);
-      const sheetBlob = new Blob([htmlText], { type: 'text/html;charset=utf-8' });
-      const objectUrl = URL.createObjectURL(sheetBlob);
-      const anchor = document.createElement('a');
-      anchor.href = objectUrl;
-      anchor.download = boundSong.id + '-sheet-music.html';
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      window.setTimeout(function () {
-        URL.revokeObjectURL(objectUrl);
-      }, 1000);
-    } catch (sheetError) {
-      showError('Sheet export failed: ' + (sheetError && sheetError.message ? sheetError.message : String(sheetError)));
+      saveOrOpenBlob(sheetBlob(songIndex), null);
+    } catch (error) {
+      showError('Sheet open failed: ' + (error.message || String(error)));
+    }
+  });
+
+  onShareAction(shareMenuSheet, function ({ songIndex, song }) {
+    try {
+      saveOrOpenBlob(sheetBlob(songIndex), song.id + '-sheet-music.html');
+    } catch (error) {
+      showError('Sheet export failed: ' + (error.message || String(error)));
     }
   });
 
@@ -1031,16 +990,7 @@
       bpmCell.textContent = String(song.bpm);
 
       const lengthCell = createMetricCell('Length');
-      const fullSec = Math.round(song.loopDurationSeconds);
-      lengthCell.appendChild(document.createTextNode(formatTime(fullSec)));
-      if (song.playPercent && song.playPercent < 100) {
-        const partialSec = Math.round(song.loopDurationSeconds * (song.playPercent / 100));
-        const partialBadge = document.createElement('span');
-        partialBadge.className = 'partial-badge';
-        partialBadge.textContent = song.playPercent + '%';
-        partialBadge.title = 'A game plays ' + song.playPercent + '% of the song, ' + formatTime(partialSec) + '. Loop and Play All play all of it.';
-        lengthCell.appendChild(partialBadge);
-      }
+      lengthCell.textContent = formatTime(Math.round(song.loopDurationSeconds));
 
       const sizeCell = createMetricCell('KB');
 
@@ -1109,7 +1059,7 @@
         bpmCell, lengthCell, sizeCell, averageLoadCell, peakLoadCell);
 
       songRows.push({ tableRow, playButton, instButton, instCountSpan,
-        bpmCell, lengthCell, sizeCell, averageLoadCell, peakLoadCell });
+        sizeCell, averageLoadCell, peakLoadCell });
       fragment.appendChild(tableRow);
     }
     songTableBody.appendChild(fragment);
@@ -1129,127 +1079,26 @@
     return 0;
   }
 
-  const LOAD_CLUSTER_HALF_BAND_MFLOPS = 100;
   const FLOPS_PER_MFLOPS = 1e6;
   let loadEstimateTimer = 0;
-  const BPM_CLUSTER_HALF_BAND = 15;
-  const LENGTH_CLUSTER_HALF_BAND_SECONDS = 5;
-  const KB_CLUSTER_HALF_BAND = 2.0;
 
-  function computeMedian(values) {
-    if (values.length === 0) {
-      return null;
-    }
-    const sorted = values.slice().sort(function (leftVal, rightVal) {
-      return leftVal - rightVal;
-    });
-    const midIndex = Math.floor(sorted.length / 2);
-    if (sorted.length % 2 === 1) {
-      return sorted[midIndex];
-    }
-    return (sorted[midIndex - 1] + sorted[midIndex]) / 2;
-  }
-
-  function applyMetricClusterClass(cell, value, median, halfBand) {
-    cell.classList.remove('cluster-under', 'cluster-center', 'cluster-over');
-    if (median === null) {
-      return '';
-    }
-    if (value < median - halfBand) {
-      cell.classList.add('cluster-under');
-      return 'Under';
-    }
-    if (value > median + halfBand) {
-      cell.classList.add('cluster-over');
-      return 'Over';
-    }
-    cell.classList.add('cluster-center');
-    return 'Center';
-  }
-
-  function populateTempoAndLengthClusters() {
-    const songs = audioEngine.SONGS;
-    const bpmValues = [];
-    const lengthValues = [];
-    for (let songIndex = 0; songIndex < songs.length; songIndex++) {
-      bpmValues.push(songs[songIndex].bpm);
-      lengthValues.push(Math.round(songs[songIndex].loopDurationSeconds));
-    }
-    const bpmMedian = computeMedian(bpmValues);
-    const lengthMedian = computeMedian(lengthValues);
-
-    for (let songIndex = 0; songIndex < songs.length; songIndex++) {
-      const bpmValue = bpmValues[songIndex];
-      const bpmCluster = applyMetricClusterClass(songRows[songIndex].bpmCell, bpmValue, bpmMedian, BPM_CLUSTER_HALF_BAND);
-      songRows[songIndex].bpmCell.title = bpmValue + ' BPM (' + bpmCluster + '; catalog median '
-        + bpmMedian + ' +/- ' + BPM_CLUSTER_HALF_BAND + ' BPM).';
-
-      const lengthValue = lengthValues[songIndex];
-      const lengthCluster = applyMetricClusterClass(songRows[songIndex].lengthCell, lengthValue, lengthMedian, LENGTH_CLUSTER_HALF_BAND_SECONDS);
-      songRows[songIndex].lengthCell.title = formatTime(lengthValue) + ' (' + lengthCluster + '). Catalog median '
-        + formatTime(Math.round(lengthMedian)) + ' ± ' + formatTime(LENGTH_CLUSTER_HALF_BAND_SECONDS) + '.';
-    }
-  }
-
-  function populateSongSizes() {
-    const songs = audioEngine.SONGS;
-    const sizesKb = new Array(songs.length).fill(null);
-
-    function refreshSizeClusters() {
-      const validSizes = sizesKb.filter(function (sizeVal) {
-        return sizeVal !== null;
-      });
-      const sizeMedian = computeMedian(validSizes);
-      for (let songIndex = 0; songIndex < songs.length; songIndex++) {
-        const sizeVal = sizesKb[songIndex];
-        if (sizeVal !== null) {
-          const sizeCluster = applyMetricClusterClass(songRows[songIndex].sizeCell, sizeVal, sizeMedian, KB_CLUSTER_HALF_BAND);
-          songRows[songIndex].sizeCell.title = sizeVal.toFixed(1) + ' KB (' + sizeCluster + '; catalog median '
-            + sizeMedian.toFixed(1) + ' +/- ' + KB_CLUSTER_HALF_BAND.toFixed(1) + ' KB).';
-        } else {
-          applyMetricClusterClass(songRows[songIndex].sizeCell, 0, null, KB_CLUSTER_HALF_BAND);
-        }
+  async function showSongSize(song, songIndex) {
+    const cell = songRows[songIndex].sizeCell;
+    const source = songSources[songIndex];
+    let bytes = source.byteSize;
+    if (!(bytes > 0)) bytes = getResourceByteSize(source.scriptUrl);
+    if (!(bytes > 0)) {
+      try {
+        const response = await fetch(source.scriptUrl);
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        bytes = (await response.arrayBuffer()).byteLength;
+      } catch (error) {
+        setTextIfChanged(cell, 'Not available');
+        cell.title = song.title + ': ' + error.message;
+        return;
       }
     }
-
-    for (let songIndex = 0; songIndex < songs.length; songIndex++) {
-      const song = songs[songIndex];
-      const sizeCell = songRows[songIndex].sizeCell;
-      const knownBytes = songSources[songIndex]?.byteSize;
-      if (typeof knownBytes === 'number' && knownBytes > 0) {
-        const kbValue = knownBytes / BYTES_PER_KB;
-        sizesKb[songIndex] = kbValue;
-        setTextIfChanged(sizeCell, kbValue.toFixed(1));
-        continue;
-      }
-      const scriptPath = songSources[songIndex]?.scriptUrl || ('songs/' + song.id + '.js');
-      const cachedBytes = getResourceByteSize(new URL(scriptPath, window.location.href).href);
-      if (cachedBytes > 0) {
-        const kbValue = cachedBytes / BYTES_PER_KB;
-        sizesKb[songIndex] = kbValue;
-        setTextIfChanged(sizeCell, kbValue.toFixed(1));
-        continue;
-      }
-      if (typeof fetch !== 'function') {
-        setTextIfChanged(sizeCell, 'Not available');
-        continue;
-      }
-      fetch(scriptPath).then(function (response) {
-        if (!response.ok) {
-          throw new Error('HTTP ' + response.status);
-        }
-        return response.arrayBuffer();
-      }).then(function (buffer) {
-        const kbValue = buffer.byteLength / BYTES_PER_KB;
-        sizesKb[songIndex] = kbValue;
-        setTextIfChanged(sizeCell, kbValue.toFixed(1));
-        refreshSizeClusters();
-      }).catch(function () {
-        setTextIfChanged(sizeCell, 'Not available');
-      });
-    }
-
-    refreshSizeClusters();
+    setTextIfChanged(cell, (bytes / BYTES_PER_KB).toFixed(1));
   }
 
   transportPrimaryBtn.addEventListener('click', function () {
@@ -1334,14 +1183,8 @@
   });
 
   function findSongIndexByTitle(songTitle) {
-    const normalizedTarget = songTitle.trim().toLowerCase();
-    const songs = audioEngine.SONGS;
-    for (let songIndex = 0; songIndex < songs.length; songIndex++) {
-      if (songs[songIndex].title.toLowerCase() === normalizedTarget) {
-        return songIndex;
-      }
-    }
-    return -1;
+    const target = songTitle.trim().toLowerCase();
+    return audioEngine.SONGS.findIndex(song => song.title.toLowerCase() === target);
   }
 
   function isDirectSongUrl(songValue) {
@@ -1493,46 +1336,31 @@
   // Estimates one song per timer tick, because all songs at once would freeze the page.
   function populateSongLoads() {
     const songs = audioEngine.SONGS;
-    const averages = [];
-    const peaks = [];
-
-    function showLoads(cellName, values, description) {
-      const median = computeMedian(values.filter(Number.isFinite));
-      for (let songIndex = 0; songIndex < songs.length; songIndex++) {
-        if (!Number.isFinite(values[songIndex])) {
-          continue;
-        }
-        const cluster = applyMetricClusterClass(songRows[songIndex][cellName], values[songIndex], median, LOAD_CLUSTER_HALF_BAND_MFLOPS);
-        songRows[songIndex][cellName].title = description + ': ' + values[songIndex].toFixed(0) + ' MFLOPS (' + cluster
-          + '; catalog median ' + median.toFixed(0) + ' +/- ' + LOAD_CLUSTER_HALF_BAND_MFLOPS + ' MFLOPS).';
-      }
-    }
+    let songIndex = 0;
 
     function estimateNextSong() {
-      const songIndex = averages.length;
-      if (songIndex === songs.length) {
-        showLoads('averageLoadCell', averages, 'Estimated average load');
-        showLoads('peakLoadCell', peaks, 'Estimated load of the busiest 10 ms');
-        return;
-      }
+      const { averageLoadCell, peakLoadCell } = songRows[songIndex];
       try {
         const load = audioEngine.estimateSongLoad(songIndex);
-        averages.push(load.averageFlops / FLOPS_PER_MFLOPS);
-        peaks.push(load.peakFlops / FLOPS_PER_MFLOPS);
-        setTextIfChanged(songRows[songIndex].averageLoadCell, averages[songIndex].toFixed(0));
-        setTextIfChanged(songRows[songIndex].peakLoadCell, peaks[songIndex].toFixed(0));
+        const average = (load.averageFlops / FLOPS_PER_MFLOPS).toFixed(0);
+        const peak = (load.peakFlops / FLOPS_PER_MFLOPS).toFixed(0);
+        setTextIfChanged(averageLoadCell, average);
+        setTextIfChanged(peakLoadCell, peak);
+        averageLoadCell.title = 'Estimated average load: ' + average + ' MFLOPS.';
+        peakLoadCell.title = 'Estimated load of the busiest 10 ms: ' + peak + ' MFLOPS.';
       } catch (estimateError) {
         // One song that cannot be estimated, such as a song with an unknown instrument quality, shows its
         // error in its own row, and the other songs still get their estimates.
-        averages.push(NaN);
-        peaks.push(NaN);
-        for (const cell of [songRows[songIndex].averageLoadCell, songRows[songIndex].peakLoadCell]) {
+        for (const cell of [averageLoadCell, peakLoadCell]) {
           setTextIfChanged(cell, 'Error');
           cell.title = estimateError.message;
         }
         console.error(estimateError);
       }
-      loadEstimateTimer = setTimeout(estimateNextSong, 0);
+      songIndex++;
+      if (songIndex < songs.length) {
+        loadEstimateTimer = setTimeout(estimateNextSong, 0);
+      }
     }
 
     clearTimeout(loadEstimateTimer);
@@ -1570,31 +1398,27 @@
     while (activeBlobUrls.length > 0) {
       URL.revokeObjectURL(activeBlobUrls.pop());
     }
-    const dynamicScripts = document.querySelectorAll('script[data-catalog-script="true"]');
-    for (let scriptIdx = 0; scriptIdx < dynamicScripts.length; scriptIdx++) {
-      dynamicScripts[scriptIdx].remove();
-    }
+    document.querySelectorAll('script[data-catalog-script="true"]').forEach(script => script.remove());
   }
 
-  function updateUrlQuery(paramsMap) {
-    if (typeof window.history !== 'object' || typeof window.history.replaceState !== 'function') {
-      return;
+  function updateUrlQuery(params) {
+    const url = new URL(window.location.href);
+    for (const name of ['catalog', 'gh', 'song', 'view', CAMERA_PARAM, PLAY_ALL_PARAM, 'bar', 't', 'time', 'inst']) {
+      url.searchParams.delete(name);
     }
+    for (const [name, value] of Object.entries(params)) {
+      if (value) url.searchParams.set(name, value);
+    }
+    replacePageAddress(url);
+  }
+
+  function replacePageAddress(url) {
     try {
-      const nextUrl = new URL(window.location.href);
-      nextUrl.searchParams.delete('catalog');
-      nextUrl.searchParams.delete('gh');
-      nextUrl.searchParams.delete('view');
-      nextUrl.searchParams.delete(CAMERA_PARAM);
-      const keys = Object.keys(paramsMap);
-      for (let keyIdx = 0; keyIdx < keys.length; keyIdx++) {
-        const key = keys[keyIdx];
-        if (paramsMap[key]) {
-          nextUrl.searchParams.set(key, paramsMap[key]);
-        }
-      }
-      window.history.replaceState(null, '', nextUrl.href);
-    } catch (_) {}
+      window.history.replaceState(null, '', url.href);
+    } catch (error) {
+      if (url.protocol !== 'file:' || error.name !== 'SecurityError') throw error;
+      console.warn('The browser kept the local file address unchanged.', error);
+    }
   }
 
   function finishCatalogRender(runAutoPlay, forceSongIndex) {
@@ -1604,8 +1428,7 @@
       }
     }
     buildTableRows();
-    populateTempoAndLengthClusters();
-    populateSongSizes();
+    audioEngine.SONGS.forEach(showSongSize);
     populateSongLoads();
     renderPlayerState(player.getState());
     if (runAutoPlay && requestedViewParam !== VIEW_MODE_SHEET) {
@@ -1613,23 +1436,24 @@
     }
   }
 
-  async function fetchAndLoadJsBlob(fetchUrl, options) {
+  function trackBlob(blob) {
+    const url = URL.createObjectURL(blob);
+    activeBlobUrls.push(url);
+    return url;
+  }
+
+  async function fetchScript(fetchUrl, options) {
     const response = await fetch(fetchUrl, options);
-    if (!response.ok) {
-      throw new Error('HTTP ' + response.status + ' loading ' + fetchUrl);
-    }
+    if (!response.ok) throw new Error('HTTP ' + response.status + ' loading ' + fetchUrl);
     const scriptText = await response.text();
-    const byteSize = new TextEncoder().encode(scriptText).length;
-    const blobUrl = URL.createObjectURL(new Blob([scriptText], { type: 'application/javascript' }));
-    activeBlobUrls.push(blobUrl);
-    await loadScript(blobUrl);
-    return { blobUrl: blobUrl, byteSize: byteSize, scriptText };
+    const blob = new Blob([scriptText], { type: 'application/javascript' });
+    return { blobUrl: trackBlob(blob), byteSize: blob.size, scriptText };
   }
 
   function parseSourceSpec(rawInput) {
     const trimmed = (rawInput || '').trim();
     if (!trimmed || trimmed === DEFAULT_CATALOG_PATH) {
-      return { kind: 'builtin', path: DEFAULT_CATALOG_PATH };
+      return { kind: 'catalog-url', path: DEFAULT_CATALOG_PATH };
     }
     const blobMatch = /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+\.js)(?:\?.*)?$/i.exec(trimmed);
     if (blobMatch) {
@@ -1641,7 +1465,7 @@
         kind: 'single-url',
         fetchUrl: 'https://raw.githubusercontent.com/' + owner + '/' + repo + '/' + ref + '/' + filePath,
         shareUrl: 'https://github.com/' + owner + '/' + repo + '/blob/' + ref + '/' + filePath,
-        label: owner + '/' + repo + '/' + filePath,
+        label: trimmed,
       };
     }
     const treeMatch = /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/tree\/([^/]+)(?:\/(.*))?$/i.exec(trimmed);
@@ -1652,7 +1476,7 @@
         repo: treeMatch[2],
         ref: treeMatch[3],
         dirPath: (treeMatch[4] || '').replace(/^\/+|\/+$/g, ''),
-        ghParam: treeMatch[1] + '/' + treeMatch[2] + (treeMatch[4] ? ('/' + treeMatch[4].replace(/^\/+|\/+$/g, '')) : ''),
+        ghParam: trimmed,
       };
     }
     const repoUrlMatch = /^https?:\/\/github\.com\/([^/]+)\/([^/?#]+?)(?:\.git)?\/?$/i.exec(trimmed);
@@ -1672,7 +1496,7 @@
       }
       return { kind: 'single-url', fetchUrl: trimmed, shareUrl: trimmed, label: trimmed };
     }
-    if (/catalog\.js(\?.*)?$/i.test(trimmed) || trimmed.startsWith('./') || trimmed.startsWith('../')) {
+    if (/catalog\.js(\?.*)?$/i.test(trimmed) || /^\.{0,2}\//.test(trimmed) || /^[^/]+(?:\/[^/]+)?\.js(?:\?.*)?$/i.test(trimmed)) {
       if (/\.js(\?.*)?$/i.test(trimmed) && !/catalog\.js(\?.*)?$/i.test(trimmed)) {
         const resolvedUrl = new URL(trimmed, window.location.href).href;
         return { kind: 'single-url', fetchUrl: resolvedUrl, shareUrl: trimmed, label: trimmed };
@@ -1685,12 +1509,8 @@
       const repo = shortParts[1];
       const restPath = shortParts.slice(2).join('/');
       if (/\.js$/i.test(restPath)) {
-        return {
-          kind: 'single-url',
-          fetchUrl: 'https://raw.githubusercontent.com/' + owner + '/' + repo + '/HEAD/' + restPath,
-          shareUrl: 'https://github.com/' + owner + '/' + repo + '/blob/main/' + restPath,
-          label: owner + '/' + repo + '/' + restPath,
-        };
+        const url = 'https://raw.githubusercontent.com/' + owner + '/' + repo + '/HEAD/' + restPath;
+        return { kind: 'single-url', fetchUrl: url, shareUrl: url, label: trimmed };
       }
       return {
         kind: 'github-dir',
@@ -1706,10 +1526,10 @@
 
   function canLoadSourceInput() {
     const trimmedValue = sourceInput.value.trim();
-    if (!trimmedValue) {
+    if (loadingSource || !trimmedValue) {
       return false;
     }
-    if (activeSourceKind === 'builtin' && trimmedValue === DEFAULT_CATALOG_PATH) {
+    if (activeSourceKind === 'builtin' && audioEngine.SONGS.length && trimmedValue === DEFAULT_CATALOG_PATH) {
       return false;
     }
     return trimmedValue !== loadedSourceInputValue;
@@ -1743,54 +1563,42 @@
     return url.href;
   }
 
-  async function loadCatalogSong(scriptUrl, byteSize, playPercent) {
-    songSources.push({ scriptUrl, shareUrl: null, byteSize });
-    const prevCount = audioEngine.SONGS.length;
+  async function registerSongScript(scriptUrl, shareUrl, byteSize, playPercent) {
+    const index = audioEngine.SONGS.length;
     await loadScript(scriptUrl);
-    if (audioEngine.SONGS.length > prevCount && typeof audioEngine.setSongPlayPercent === 'function') {
-      audioEngine.setSongPlayPercent(audioEngine.SONGS.length - 1, playPercent);
+    if (audioEngine.SONGS.length !== index + 1) {
+      throw new Error('Expected ' + (shareUrl || scriptUrl) + ' to register exactly one song.');
     }
+    if (playPercent !== null) audioEngine.setSongPlayPercent(index, playPercent);
+    songSources.push({ scriptUrl, shareUrl, byteSize });
   }
 
-  async function loadCatalogFromUrl(targetPath, updateHistory, runAutoPlay) {
-    const cleanPath = (targetPath || '').trim() || DEFAULT_CATALOG_PATH;
+  async function loadRemoteSong(fetchUrl, shareUrl) {
+    const loaded = await fetchScript(fetchUrl, {});
+    await registerSongScript(loaded.blobUrl, shareUrl, loaded.byteSize, null);
+  }
+
+  async function loadCatalog(cleanPath) {
     const isDefault = cleanPath === DEFAULT_CATALOG_PATH;
-    resetLoadedCatalog();
-    activeSourceKind = isDefault ? 'builtin' : 'catalog';
-    activeCatalogParam = isDefault ? '' : cleanPath;
-    activeGhParam = '';
-    sourceInput.value = isDefault ? '' : cleanPath;
-    loadedSourceInputValue = sourceInput.value.trim();
-    updateSourceLoadButtonState();
-    sourceResetBtn.classList.toggle('is-hidden', isDefault);
-    if (updateHistory) {
-      updateUrlQuery({ catalog: activeCatalogParam });
+    const catalogUrl = songRequestUrl(cleanPath);
+    let catalogText = null;
+    if (isDefault && localLab) {
+      const catalog = await fetchScript(catalogUrl, { cache: 'no-store' });
+      await loadScript(catalog.blobUrl);
+      catalogText = catalog.scriptText;
+    } else {
+      await loadScript(catalogUrl);
     }
-    try {
-      const catalogUrl = songRequestUrl(cleanPath);
-      let catalogText = null;
-      if (isDefault && localLab) {
-        const catalog = await fetchAndLoadJsBlob(catalogUrl, { cache: 'no-store' });
-        catalogText = catalog.scriptText;
-      } else {
-        await loadScript(catalogUrl);
-      }
-      if (!Array.isArray(window.MUSIC_LAB_CATALOG)) {
-        throw new Error('Catalog did not define window.MUSIC_LAB_CATALOG: ' + cleanPath);
-      }
-      for (let entryIndex = 0; entryIndex < window.MUSIC_LAB_CATALOG.length; entryIndex++) {
-        const spec = normalizeCatalogEntry(window.MUSIC_LAB_CATALOG[entryIndex]);
-        if (!spec) continue;
-        const resolvedUrl = songRequestUrl(spec.path, catalogUrl);
-        await loadCatalogSong(resolvedUrl, null, spec.playPercent);
-      }
-      finishCatalogRender(runAutoPlay, -1);
-      localCatalogText = catalogText;
-    } catch (loadError) {
-      loadedSourceInputValue = '';
-      updateSourceLoadButtonState();
-      showError(loadError && loadError.message ? loadError.message : String(loadError));
+    if (!Array.isArray(window.MUSIC_LAB_CATALOG)) {
+      throw new Error('Catalog did not define window.MUSIC_LAB_CATALOG: ' + cleanPath);
     }
+    for (const entry of window.MUSIC_LAB_CATALOG) {
+      const spec = normalizeCatalogEntry(entry);
+      if (!spec) continue;
+      const resolvedUrl = songRequestUrl(spec.path, catalogUrl);
+      await registerSongScript(resolvedUrl, null, null, spec.playPercent);
+    }
+    localCatalogText = catalogText;
   }
 
   // Local static servers do not notify open tabs about new songs. Only
@@ -1809,173 +1617,112 @@
       if (!response.ok) return;
       const text = await response.text();
       if (text !== previous && localCatalogText === previous && catalogIsIdle()) {
-        await loadCatalogFromUrl(DEFAULT_CATALOG_PATH, false, false);
+        await loadFromSourceInput(DEFAULT_CATALOG_PATH, false, false);
       }
     } catch (_) {
       // Keep the current list available while the local server is offline.
     }
   }
 
-  async function loadSingleSongFromUrl(spec, updateHistory, runAutoPlay) {
-    resetLoadedCatalog();
-    activeSourceKind = 'remote';
-    activeCatalogParam = '';
-    activeGhParam = '';
-    sourceInput.value = spec.label || spec.shareUrl;
-    loadedSourceInputValue = sourceInput.value.trim();
-    updateSourceLoadButtonState();
-    sourceResetBtn.classList.remove('is-hidden');
-    if (updateHistory) {
-      updateUrlQuery({ song: spec.shareUrl });
+  async function loadGitHubDirectory(spec) {
+    const refQuery = spec.ref ? ('?ref=' + encodeURIComponent(spec.ref)) : '';
+    const candidateDirs = spec.dirPath ? [spec.dirPath] : ['songs', ''];
+    let entries = null;
+    let lastError = null;
+    for (let dirIdx = 0; dirIdx < candidateDirs.length; dirIdx++) {
+      const dirSegment = candidateDirs[dirIdx] ? ('/' + candidateDirs[dirIdx]) : '';
+      const apiUrl = 'https://api.github.com/repos/' + encodeURIComponent(spec.owner) + '/' + encodeURIComponent(spec.repo) + '/contents' + dirSegment + refQuery;
+      const response = await fetch(apiUrl, { headers: { Accept: 'application/vnd.github+json' } });
+      if (response.ok) {
+        const payload = await response.json();
+        if (Array.isArray(payload)) {
+          entries = payload;
+          break;
+        }
+      } else {
+        lastError = 'GitHub API HTTP ' + response.status + ' for ' + spec.owner + '/' + spec.repo + dirSegment;
+      }
     }
-    try {
-      const loaded = await fetchAndLoadJsBlob(songRequestUrl(spec.fetchUrl));
-      songSources.push({ scriptUrl: loaded.blobUrl, shareUrl: spec.shareUrl, byteSize: loaded.byteSize });
-      finishCatalogRender(runAutoPlay, 0);
-    } catch (loadError) {
-      loadedSourceInputValue = '';
-      updateSourceLoadButtonState();
-      showError(loadError && loadError.message ? loadError.message : String(loadError));
+    if (!entries) {
+      throw new Error(lastError || ('Could not list files in ' + spec.owner + '/' + spec.repo));
+    }
+    const songEntries = entries.filter(function (item) {
+      return item && item.type === 'file' && item.name.endsWith('.js') && item.name !== 'catalog.js' && item.download_url;
+    }).sort(function (leftItem, rightItem) {
+      return leftItem.name.localeCompare(rightItem.name);
+    });
+    if (songEntries.length === 0) {
+      throw new Error('No song .js files found in ' + spec.ghParam);
+    }
+    for (const item of songEntries) {
+      await loadRemoteSong(item.download_url, item.html_url || item.download_url);
     }
   }
 
-  async function loadGitHubDirectory(spec, updateHistory, runAutoPlay) {
-    resetLoadedCatalog();
-    activeSourceKind = 'github';
-    activeCatalogParam = '';
-    activeGhParam = spec.ghParam;
-    sourceInput.value = spec.ghParam;
-    loadedSourceInputValue = sourceInput.value.trim();
-    updateSourceLoadButtonState();
-    sourceResetBtn.classList.remove('is-hidden');
-    if (updateHistory) {
-      updateUrlQuery({ gh: spec.ghParam });
-    }
-    try {
-      const refQuery = spec.ref ? ('?ref=' + encodeURIComponent(spec.ref)) : '';
-      const candidateDirs = spec.dirPath ? [spec.dirPath] : ['songs', ''];
-      let entries = null;
-      let lastError = null;
-      for (let dirIdx = 0; dirIdx < candidateDirs.length; dirIdx++) {
-        const dirSegment = candidateDirs[dirIdx] ? ('/' + candidateDirs[dirIdx]) : '';
-        const apiUrl = 'https://api.github.com/repos/' + encodeURIComponent(spec.owner) + '/' + encodeURIComponent(spec.repo) + '/contents' + dirSegment + refQuery;
-        const response = await fetch(apiUrl, { headers: { Accept: 'application/vnd.github+json' } });
-        if (response.ok) {
-          const payload = await response.json();
-          if (Array.isArray(payload)) {
-            entries = payload;
-            break;
-          }
-        } else {
-          lastError = 'GitHub API HTTP ' + response.status + ' for ' + spec.owner + '/' + spec.repo + dirSegment;
+  async function loadFolder(files) {
+    const byName = new Map(files.map(file => [file.name, file]));
+    const catalog = byName.get('catalog.js');
+    const entries = [];
+    if (catalog) {
+      await loadScript(trackBlob(catalog));
+      if (Array.isArray(window.MUSIC_LAB_CATALOG)) {
+        for (const entry of window.MUSIC_LAB_CATALOG) {
+          const spec = normalizeCatalogEntry(entry);
+          if (!spec) continue;
+          const file = byName.get(spec.path.split('/').pop());
+          if (file) entries.push({ file, playPercent: spec.playPercent });
         }
       }
-      if (!entries) {
-        throw new Error(lastError || ('Could not list files in ' + spec.owner + '/' + spec.repo));
+    }
+    if (!entries.length) {
+      for (const file of files.sort((left, right) => left.name.localeCompare(right.name))) {
+        if (file !== catalog) entries.push({ file, playPercent: PERCENT_SCALE });
       }
-      const songEntries = entries.filter(function (item) {
-        return item && item.type === 'file' && item.name.endsWith('.js') && item.name !== 'catalog.js' && item.download_url;
-      }).sort(function (leftItem, rightItem) {
-        return leftItem.name.localeCompare(rightItem.name);
-      });
-      if (songEntries.length === 0) {
-        throw new Error('No song .js files found in ' + spec.ghParam);
-      }
-      for (let itemIdx = 0; itemIdx < songEntries.length; itemIdx++) {
-        const item = songEntries[itemIdx];
-        const loaded = await fetchAndLoadJsBlob(item.download_url);
-        songSources.push({ scriptUrl: loaded.blobUrl, shareUrl: item.html_url || item.download_url, byteSize: typeof item.size === 'number' ? item.size : loaded.byteSize });
-      }
-      finishCatalogRender(runAutoPlay, -1);
-    } catch (loadError) {
-      loadedSourceInputValue = '';
-      updateSourceLoadButtonState();
-      showError(loadError && loadError.message ? loadError.message : String(loadError));
+    }
+    if (!entries.length) throw new Error('Selected folder contains no .js song files.');
+    for (const { file, playPercent } of entries) {
+      await registerSongScript(trackBlob(file), null, file.size, playPercent);
     }
   }
 
-  async function loadCatalogFromFolder(fileList) {
-    const jsFiles = [];
-    for (let fileIdx = 0; fileIdx < fileList.length; fileIdx++) {
-      const fileObj = fileList[fileIdx];
-      if (fileObj.name.endsWith('.js')) {
-        jsFiles.push(fileObj);
-      }
-    }
-    if (jsFiles.length === 0) {
-      showError('Selected folder contains no .js song files.');
-      return;
-    }
-    resetLoadedCatalog();
-    activeSourceKind = 'folder';
-    activeCatalogParam = '';
-    activeGhParam = '';
-    const fileByName = new Map();
-    for (let fileIdx = 0; fileIdx < jsFiles.length; fileIdx++) {
-      fileByName.set(jsFiles[fileIdx].name, jsFiles[fileIdx]);
-    }
-    const firstRel = jsFiles[0].webkitRelativePath || jsFiles[0].name;
-    const folderLabel = firstRel.indexOf('/') !== -1 ? firstRel.split('/')[0] : 'Local folder';
-    sourceInput.value = folderLabel;
-    loadedSourceInputValue = sourceInput.value.trim();
-    updateSourceLoadButtonState();
-    sourceResetBtn.classList.remove('is-hidden');
-    updateUrlQuery({});
-
+  async function loadSource(spec, updateHistory, runAutoPlay) {
+    if (loadingSource) return;
+    loadingSource = true;
+    const isDefault = spec.path === DEFAULT_CATALOG_PATH;
+    const folder = spec.kind === 'folder';
+    const single = spec.kind === 'single-url';
     try {
-      let orderedFiles = [];
-      const catalogFile = fileByName.get('catalog.js');
-      if (catalogFile) {
-        const catalogBlobUrl = URL.createObjectURL(catalogFile);
-        activeBlobUrls.push(catalogBlobUrl);
-        await loadScript(catalogBlobUrl);
-        if (Array.isArray(window.MUSIC_LAB_CATALOG)) {
-          for (let entryIdx = 0; entryIdx < window.MUSIC_LAB_CATALOG.length; entryIdx++) {
-            const spec = normalizeCatalogEntry(window.MUSIC_LAB_CATALOG[entryIdx]);
-            if (!spec) continue;
-            const entryName = spec.path.split('/').pop();
-            const matchedFile = fileByName.get(entryName);
-            if (matchedFile) {
-              orderedFiles.push({ file: matchedFile, playPercent: spec.playPercent });
-            }
-          }
-        }
-      }
-      if (orderedFiles.length === 0) {
-        orderedFiles = jsFiles.filter(function (fileObj) {
-          return fileObj.name !== 'catalog.js';
-        }).sort(function (leftFile, rightFile) {
-          return leftFile.name.localeCompare(rightFile.name);
-        });
-      }
-
-      for (let fileIdx = 0; fileIdx < orderedFiles.length; fileIdx++) {
-        const entry = orderedFiles[fileIdx];
-        const songFile = entry && entry.file ? entry.file : entry;
-        const playPercent = entry && typeof entry.playPercent === 'number' ? entry.playPercent : 100;
-        const songBlobUrl = URL.createObjectURL(songFile);
-        activeBlobUrls.push(songBlobUrl);
-        await loadCatalogSong(songBlobUrl, songFile.size, playPercent);
-      }
-      finishCatalogRender(false, -1);
-    } catch (loadError) {
-      loadedSourceInputValue = '';
+      resetLoadedCatalog();
+      activeSourceKind = isDefault ? 'builtin' : spec.kind;
+      activeCatalogParam = spec.kind === 'catalog-url' && !isDefault ? spec.path : '';
+      sourceInput.value = isDefault ? '' : spec.label || spec.ghParam || spec.path;
+      loadedSourceInputValue = sourceInput.value.trim();
       updateSourceLoadButtonState();
-      showError(loadError && loadError.message ? loadError.message : String(loadError));
+      sourceResetBtn.classList.toggle('is-hidden', isDefault);
+      sourceResetBtn.disabled = folderBrowseBtn.disabled = true;
+      shareMenuLink.disabled = shareMenuPerformanceLink.disabled = performanceCopyLinkBtn.disabled = folder;
+      if (updateHistory) {
+        updateUrlQuery({ catalog: activeCatalogParam, song: spec.shareUrl, gh: spec.ghParam });
+      }
+      if (folder) await loadFolder(spec.files);
+      else if (single) await loadRemoteSong(songRequestUrl(spec.fetchUrl), spec.shareUrl);
+      else if (spec.kind === 'github-dir') await loadGitHubDirectory(spec);
+      else await loadCatalog(spec.path);
+      finishCatalogRender(runAutoPlay, single ? 0 : -1);
+    } catch (loadError) {
+      resetLoadedCatalog();
+      loadedSourceInputValue = '';
+      if (isDefault) sourceResetBtn.classList.remove('is-hidden');
+      showError(loadError.message || String(loadError));
+    } finally {
+      loadingSource = false;
+      sourceResetBtn.disabled = folderBrowseBtn.disabled = false;
+      updateSourceLoadButtonState();
     }
   }
 
   function loadFromSourceInput(rawValue, updateHistory, runAutoPlay) {
-    const spec = parseSourceSpec(rawValue);
-    if (spec.kind === 'builtin') {
-      loadCatalogFromUrl(DEFAULT_CATALOG_PATH, updateHistory, runAutoPlay);
-    } else if (spec.kind === 'single-url') {
-      loadSingleSongFromUrl(spec, updateHistory, runAutoPlay);
-    } else if (spec.kind === 'github-dir') {
-      loadGitHubDirectory(spec, updateHistory, runAutoPlay);
-    } else {
-      loadCatalogFromUrl(spec.path, updateHistory, runAutoPlay);
-    }
+    return loadSource(parseSourceSpec(rawValue), updateHistory, runAutoPlay);
   }
 
   sourceLoadBtn.addEventListener('click', function () {
@@ -2000,12 +1747,16 @@
 
   folderInput.addEventListener('change', function () {
     if (folderInput.files && folderInput.files.length > 0) {
-      loadCatalogFromFolder(folderInput.files);
+      const files = Array.from(folderInput.files).filter(file => file.name.endsWith('.js'));
+      if (!files.length) return showError('Selected folder contains no .js song files.');
+      const relative = files[0].webkitRelativePath || '';
+      const label = relative.includes('/') ? relative.split('/')[0] : 'Local folder';
+      loadSource({ kind: 'folder', files, label }, true, false);
     }
   });
 
   sourceResetBtn.addEventListener('click', function () {
-    loadCatalogFromUrl(DEFAULT_CATALOG_PATH, true, false);
+    loadFromSourceInput(DEFAULT_CATALOG_PATH, true, false);
   });
 
   const DIAG_TAP_COUNT_REQUIRED = 3;
@@ -2071,8 +1822,8 @@
   if (requestedGhParam) {
     loadFromSourceInput(requestedGhParam, false, true);
   } else if (requestedSongParam && isDirectSongUrl(requestedSongParam)) {
-    loadSingleSongFromUrl(parseSourceSpec(requestedSongParam), false, true);
+    loadFromSourceInput(requestedSongParam, false, true);
   } else {
-    loadCatalogFromUrl(requestedCatalogParam || DEFAULT_CATALOG_PATH, false, true);
+    loadSource({ kind: 'catalog-url', path: requestedCatalogParam || DEFAULT_CATALOG_PATH }, false, true);
   }
 }());
