@@ -54,7 +54,7 @@ The sound of an instrument (`source`, `layer`, `vib`, `trem`, `chain`, `env`) be
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `preset` | string | Optional name registered by a script in [instruments/](instruments/) via `AudioEngine.registerPreset`. Sibling fields override the cloned preset. Nested `source` fields merge shallowly. An override of `chain` replaces the entire chain. |
+| `preset` | string | Optional name of a preset or a meta instrument that a script in [instruments/](instruments/) registers. Sibling fields override the cloned preset. A sibling field that names a setting of a [meta instrument](#meta-instruments), such as `amp`, changes that setting. Nested `source` fields merge shallowly. An override of `chain` replaces the entire chain. |
 | `description` | string | Optional description of the instrument synthesis model shown with its paper citation in the UI. |
 | `sourcePaperUrl` | string | Optional HTTP/HTTPS URL to the source paper for the instrument model. |
 | `sourcePaperLabel` | string | Optional display text for `sourcePaperUrl` (defaults to the URL). |
@@ -86,12 +86,35 @@ Use `Object.keys(AudioEngine.PRESETS)` to list loaded names. Use `AudioEngine.ge
 | --- | --- |
 | `bank-concert-piano` | Modal grand piano with a shared soundboard |
 | `acoustic-guitar` | Plucked acoustic strings with body resonance |
+| `electric-guitar` | Electric guitar meta instrument, without an amplifier unless a setting changes it |
 | `electric-lead-direct` | Clean electric pickup with a high shelf |
 | `electric-lead` | Overdriven electric lead with amp and cabinet filters |
 | `electric-rhythm` | Clean, right-panned electric guitar voiced for strummed chords |
-| `electric-bass` | Electric bass played with the fingers |
+| `electric-bass` | Electric bass meta instrument, played with the fingers unless a setting changes it |
 | `electric-bass-pick` | Electric bass played with a pick |
 | `electric-bass-slap` | Electric bass slapped with the thumb |
+
+### Meta Instruments
+
+A meta instrument builds its sound from a few settings, so that one setting, such as the amplifier of a guitar, changes several fields of the sound together. A script registers a meta instrument with `AudioEngine.registerInstrument(name, { settings, build })`: `settings` holds the default value of each setting, and `build(settings)` returns the instrument fields. The name of a meta instrument is also a preset, which has the default settings.
+
+A preset names the preset or the meta instrument that it is based on with `base`, and lists only the fields and the settings that differ:
+
+```javascript
+AudioEngine.registerPreset('electric-rhythm', { base: 'electric-guitar', pluckPos: .26, amp: 'clean', pan: .22, defaultGain: .23 });
+```
+
+A song part changes a setting the same way, for example `rhythm: { preset: 'electric-guitar', amp: 'crunch', mute: 0.6 }` or `bass: { preset: 'electric-bass', style: 'pick' }`. A song with a setting value that the meta instrument does not have fails to register, and the error lists the values.
+
+| Meta instrument | Setting | Values | Default |
+| --- | --- | --- | --- |
+| `electric-guitar` | `amp` | `direct` (no amplifier), `clean`, `crunch` (light overdrive), `lead` (heavy overdrive), `warm` (dark and clean) | `direct` |
+| `electric-guitar` | `pluckPos` | Pick position from the bridge as a fraction of the fretted string length, 0 to 1 | 0.445 |
+| `electric-guitar` | `pickupPos` | Pickup position from the bridge as a fraction of the open string length, 0 to 1 | 0.098 |
+| `electric-guitar` | `mute` | Palm muting, from 0 (the string rings) to 1 (the note fades in about 0.2 seconds and loses its high harmonics) | 0 |
+| `electric-bass` | `style` | `finger`, `pick`, `slap` | `finger` |
+
+`electric-lead-direct`, `electric-rhythm`, `electric-lead`, and `pedal-steel` are based on `electric-guitar`. `electric-bass-pick` and `electric-bass-slap` are based on `electric-bass`.
 
 Synthesized drums ([synth-drums.js](instruments/synth-drums.js)):
 
@@ -211,7 +234,7 @@ The kit provides these instrument names for the `inst` field in a pattern. Use `
 | `bankPiano` | `quality`, `soundboardMix` | `AudioWorklet` modal grand piano (Bank, Zambon, and Fontana 2010) with stiff-string inharmonicity, dual-polarization two-stage decay, felt-hammer dynamics, phantom partials, and soundboard convolution (requires HTTPS or localhost). `quality` is required and trades tone for processing load: `high` (up to 28 string modes, two polarizations), `medium` (16 modes, two polarizations), `low` (8 modes, one polarization), or `minimal` (4 modes, one polarization). |
 | `acousticGuitar` | `pluckPos`, `bodyMix` | `AudioWorklet` extended digital waveguide acoustic guitar (Valimaki et al. 1996) with dual-polarization strings, Thiran fractional-delay tuning, pluck-position comb excitation, and guitar-body convolution (requires HTTPS or localhost). |
 | `waveguideBass` | `style` (`finger`, `pick`, `slap`), `pluckPos` | `AudioWorklet` extended digital waveguide electric bass (Valimaki et al. 1996) with dual-polarization strings, Thiran fractional-delay tuning, magnetic pickup comb filtering, and finger/pick/slap excitations (requires HTTPS or localhost). |
-| `electricLead` | `quality`, `pluckPos`, `pickupPos` | `AudioWorklet` electric guitar based on [Lindroos, Penttinen and Välimäki (2011)](https://doi.org/10.1162/COMJ_a_00066). Measure the pick position as a fraction of the fretted string length and pickup position as a fraction of the open string length, both from the bridge. `quality` is required and trades tone for processing load: `high` (two polarizations), `medium` (one polarization), or `low` (one polarization without string dispersion). Requires HTTPS or localhost. |
+| `electricLead` | `quality`, `pluckPos`, `pickupPos`, `mute` | `AudioWorklet` electric guitar based on [Lindroos, Penttinen and Välimäki (2011)](https://doi.org/10.1162/COMJ_a_00066). Measure the pick position as a fraction of the fretted string length and pickup position as a fraction of the open string length, both from the bridge. `quality` is required and trades tone for processing load: `high` (two polarizations), `medium` (one polarization), or `low` (one polarization without string dispersion). `mute` is required and sets the palm muting from 0 (none) to 1 (full). Requires HTTPS or localhost. |
 
 The concert piano and the electric guitar presets use `quality: 'high'`. A song lowers the processing load of one part by overriding it, for example `piano: { preset: 'bank-concert-piano', source: { quality: 'low' } }`, and the `MFLOPS` column of the player shows the effect. `node check-songs.js` reports a quality that the instrument does not have.
 

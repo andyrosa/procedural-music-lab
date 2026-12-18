@@ -68,7 +68,7 @@ const model = (name, midiNote, quality) => (context, count) => {
   node.connect(context.destination);
   for (let index = 0; index < count; index++) {
     node.port.postMessage({
-      type: 'noteOn', midiNote, quality, velocity: 0.5, startSample: 0, releaseSample: RENDER_SECONDS * SAMPLE_RATE, vibratoCents: 10,
+      type: 'noteOn', midiNote, quality, mute: 0, velocity: 0.5, startSample: 0, releaseSample: RENDER_SECONDS * SAMPLE_RATE, vibratoCents: 10,
     });
   }
 };

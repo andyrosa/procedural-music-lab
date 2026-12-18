@@ -845,6 +845,7 @@
           style: sourceSpec.style,
           quality: sourceSpec.quality,
           pickupPos: sourceSpec.pickupPos,
+          mute: sourceSpec.mute,
           bendTo: bendToMidi, bendSec: bendSeconds,
           vibratoCents,
         };
@@ -1544,6 +1545,10 @@
     return JSON.parse(JSON.stringify(patchObj));
   }
 
+  // A meta instrument builds a patch from a few named settings, such as the amplifier of an electric guitar, so that
+  // one setting can change several fields of the patch together. Its name is also a preset, with the default settings.
+  const META_INSTRUMENTS = Object.create(null);
+
   function registerPreset(presetName, patchDef) {
     if (typeof presetName !== 'string' || presetName.length === 0) {
       throw new Error('Preset name must be a non-empty string.');
@@ -1551,28 +1556,75 @@
     if (!patchDef || typeof patchDef !== 'object' || Array.isArray(patchDef)) {
       throw new Error('Preset definition must be an object: ' + presetName);
     }
+    if (META_INSTRUMENTS[presetName]) {
+      throw new Error('A preset cannot replace the meta instrument of the same name: ' + presetName);
+    }
     INSTRUMENT_PRESETS[presetName] = clonePatchObject(patchDef);
   }
 
-  function getPreset(presetName, overrides) {
-    const basePatch = INSTRUMENT_PRESETS[presetName];
-    if (!basePatch) {
-      throw new Error('Unknown instrument preset: ' + String(presetName));
+  function registerInstrument(instrumentName, instrumentDef) {
+    if (typeof instrumentName !== 'string' || instrumentName.length === 0) {
+      throw new Error('Meta instrument name must be a non-empty string.');
     }
-    const resolved = clonePatchObject(basePatch);
+    const settings = instrumentDef && instrumentDef.settings;
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings) || typeof instrumentDef.build !== 'function') {
+      throw new Error('A meta instrument needs a settings object and a build function: ' + instrumentName);
+    }
+    META_INSTRUMENTS[instrumentName] = { settings: clonePatchObject(settings), build: instrumentDef.build };
+    INSTRUMENT_PRESETS[instrumentName] = {};
+  }
+
+  // The definitions that make up a preset, from the one without a base to the preset itself.
+  function collectPresetLayers(presetName) {
+    const layers = [];
+    const names = [];
+    let name = presetName;
+    while (name !== undefined) {
+      const definition = INSTRUMENT_PRESETS[name];
+      if (!definition) {
+        const child = names.length ? ', the base of ' + names[names.length - 1] : '';
+        throw new Error('Unknown instrument preset: ' + String(name) + child);
+      }
+      if (names.includes(name)) {
+        throw new Error('Preset ' + name + ' is its own base.');
+      }
+      names.push(name);
+      layers.unshift(definition);
+      name = definition.base;
+    }
+    return { rootName: names[names.length - 1], layers: layers };
+  }
+
+  function applyPresetLayer(resolved, layer, settings) {
+    for (const keyName of Object.keys(layer)) {
+      if (keyName === 'preset' || keyName === 'base' || Object.hasOwn(settings, keyName)) {
+        continue;
+      }
+      if (keyName === 'source' && resolved.source && layer.source && typeof layer.source === 'object') {
+        resolved.source = Object.assign({}, resolved.source, clonePatchObject(layer.source));
+      } else {
+        resolved[keyName] = clonePatchObject(layer[keyName]);
+      }
+    }
+  }
+
+  function getPreset(presetName, overrides) {
+    const { rootName, layers } = collectPresetLayers(presetName);
     if (overrides && typeof overrides === 'object') {
-      const overrideKeys = Object.keys(overrides);
-      for (let keyIdx = 0; keyIdx < overrideKeys.length; keyIdx++) {
-        const keyName = overrideKeys[keyIdx];
-        if (keyName === 'preset') {
-          continue;
-        }
-        if (keyName === 'source' && resolved.source && overrides.source && typeof overrides.source === 'object') {
-          resolved.source = Object.assign({}, resolved.source, clonePatchObject(overrides.source));
-        } else {
-          resolved[keyName] = clonePatchObject(overrides[keyName]);
+      layers.push(overrides);
+    }
+    const instrument = META_INSTRUMENTS[rootName];
+    const settings = instrument ? Object.assign({}, instrument.settings) : {};
+    for (const layer of layers) {
+      for (const settingName of Object.keys(settings)) {
+        if (Object.hasOwn(layer, settingName)) {
+          settings[settingName] = layer[settingName];
         }
       }
+    }
+    const resolved = clonePatchObject(instrument ? instrument.build(settings) : layers.shift());
+    for (const layer of layers) {
+      applyPresetLayer(resolved, layer, settings);
     }
     return resolved;
   }
@@ -2839,6 +2891,9 @@
         if (model && model.qualities && !model.qualities.includes(source.quality)) {
           issues.add(name + ': quality must be one of ' + model.qualities.join(', ') + '.');
         }
+        if (model && model.hasPalmMute && !(source.mute >= 0 && source.mute <= 1)) {
+          issues.add(name + ': mute must be a number from 0 to 1.');
+        }
         if (source.type === 'metal' || source.type === 'noise' || source.startHz !== undefined || name === 'rim') continue;
         for (const note of notes) {
           for (const pitch of [note.midi, note.grace, note.bendTo]) {
@@ -3545,6 +3600,8 @@
     PRESETS: INSTRUMENT_PRESETS,
     clearSongs: clearSongs,
     registerPreset: registerPreset,
+    registerInstrument: registerInstrument,
+    INSTRUMENTS: META_INSTRUMENTS,
     getPreset: getPreset,
     connectStaticEffects: connectStaticEffects,
     registerSong: registerSong,

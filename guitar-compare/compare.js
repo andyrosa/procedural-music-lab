@@ -48,7 +48,8 @@ async function modeledPickup() {
   });
   guitar.port.postMessage({
     type: 'noteOn', midiNote: 74, velocity: .37, startSample: 0, releaseSample: frames,
-    vibratoCents: 0, pluckPos: preset.source.pluckPos, pickupPos: preset.source.pickupPos,
+    vibratoCents: 0, quality: preset.source.quality, mute: preset.source.mute,
+    pluckPos: preset.source.pluckPos, pickupPos: preset.source.pickupPos,
   });
   guitar.port.postMessage({ type: 'sync' });
   await synced;

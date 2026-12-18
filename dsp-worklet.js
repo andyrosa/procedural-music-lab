@@ -1114,6 +1114,11 @@ function defineDspWorkletProcessors(AudioWorkletProcessor, registerProcessor) {
     low: { polarizationCount: 1, isDispersive: false },
   };
   const LEAD_EXCITATION_FLOOR = 1e-9;
+  // Palm muting: the edge of the picking hand rests on the strings at the bridge. At full muting the string loses
+  // 60 dB in LEAD_PALM_T60_SECONDS at every frequency, and its loop filter takes LEAD_PALM_FILTER_NEPERS more per
+  // second from the fundamental of the note and more from each higher harmonic, so that the note turns dull as it fades.
+  const LEAD_PALM_T60_SECONDS = .3;
+  const LEAD_PALM_FILTER_NEPERS = 4;
   const LEAD_OPEN_STRINGS = [40, 45, 50, 55, 59, 64];
 
   // Second-order Thiran allpass. Each section has its own two state values.
@@ -1169,13 +1174,27 @@ function defineDspWorkletProcessors(AudioWorkletProcessor, registerProcessor) {
     return frequency > 330 ? 4 : 1;
   }
 
+  // The delay in samples that a one-pole lowpass adds to a wave of a frequency.
+  function leadPoleDelay(pole, frequency) {
+    const angle = TWO_PI * frequency / sampleRate;
+    return Math.atan2(pole * Math.sin(angle), 1 - pole * Math.cos(angle)) / angle;
+  }
+
   class LeadString {
-    constructor(frequency, minPeriod, maxPeriod, isDispersive) {
+    constructor(frequency, minPeriod, maxPeriod, isDispersive, mute) {
       const stages = isDispersive ? leadDispersionStages(frequency) : 0;
       const delay = Math.max(2, Math.min(minPeriod * .56 / stages, 4.25 * sampleRate / 44100));
       this.dispersion = new LeadDispersion(delay, stages);
-      this.pole = clampValue(.034 * (sampleRate / 44100) ** 2 * (440 / frequency) ** 1.5, .008, .35);
-      this.offset = this.dispersion.delay + this.pole / (1 - this.pole);
+      const openPole = clampValue(.034 * (sampleRate / 44100) ** 2 * (440 / frequency) ** 1.5, .008, .35);
+      // A one-pole lowpass with its cutoff at this many times the frequency takes LEAD_PALM_FILTER_NEPERS per second
+      // from the frequency, because the wave passes the filter once per period.
+      const palmCutoffHarmonics = 1 / Math.sqrt(Math.exp(2 * LEAD_PALM_FILTER_NEPERS / frequency) - 1);
+      const palmPole = Math.exp(-TWO_PI * palmCutoffHarmonics * frequency / sampleRate);
+      this.pole = openPole + mute * Math.max(0, palmPole - openPole);
+      // The open string is tuned with the delay of its loop filter at 0 Hz. The filter of a muted string delays the
+      // note's own frequency less than that, and the string would sound sharp without the difference.
+      this.offset = this.dispersion.delay + openPole / (1 - openPole)
+        + (leadPoleDelay(this.pole, frequency) - leadPoleDelay(openPole, frequency));
       this.line = new Float64Array(Math.ceil(maxPeriod * 1.08) + 8);
       this.index = 0;
       this.loss = 0;
@@ -1208,6 +1227,12 @@ function defineDspWorkletProcessors(AudioWorkletProcessor, registerProcessor) {
       if (!quality) {
         throw new Error('Unknown electricLead quality: ' + String(event.quality));
       }
+      const mute = event.mute;
+      if (!(mute >= 0 && mute <= 1)) {
+        throw new Error('electricLead mute must be a number from 0 to 1: ' + String(mute));
+      }
+      this.openShare = 1 - mute;
+      this.palmDecayRate = mute / LEAD_PALM_T60_SECONDS;
       const velocity = clampValue(event.velocity, 0, 1);
       this.force = Math.min(1, velocity / .4);
       this.pickBendCents = 8 * this.force ** 2;
@@ -1217,8 +1242,8 @@ function defineDspWorkletProcessors(AudioWorkletProcessor, registerProcessor) {
       const period = sampleRate / hz;
       const shortest = sampleRate / Math.max(hz, toHz);
       const longest = sampleRate / Math.min(hz, toHz);
-      this.vertical = new LeadString(hz, shortest, longest, quality.isDispersive);
-      this.horizontal = quality.polarizationCount === 2 ? new LeadString(hz, shortest, longest, quality.isDispersive) : null;
+      this.vertical = new LeadString(hz, shortest, longest, quality.isDispersive, mute);
+      this.horizontal = quality.polarizationCount === 2 ? new LeadString(hz, shortest, longest, quality.isDispersive, mute) : null;
       this.beating = hz / (hz + .36 + .09 * this.random());
       this.period = period;
       this.bend = Math.log(hz / toHz);
@@ -1279,12 +1304,12 @@ function defineDspWorkletProcessors(AudioWorkletProcessor, registerProcessor) {
       return this.period * Math.exp(this.bend * bend - cents * Math.LN2 / 1200);
     }
 
-    // Eqs. 2 and 5. Damping relaxes after the initial pluck. Muting cuts
+    // Eqs. 2 and 5. Damping relaxes after the initial pluck. Palm muting adds its own decay rate. The release cuts
     // feedback at the fret and fades the last reflected waves.
     gainAt(frame, period) {
       const age = Math.max(0, (frame - this.start - this.noiseFrames) / this.sampleRate);
       const t60 = 10 - (4 + 2 * this.force) * Math.exp(-age / .68);
-      return Math.exp(-Math.LN10 * 3 * period / this.sampleRate * (frame > this.release ? 18 : 1 / t60));
+      return Math.exp(-Math.LN10 * 3 * period / this.sampleRate * (frame > this.release ? 18 : this.openShare / t60 + this.palmDecayRate));
     }
 
     tick(frame) {
@@ -1316,6 +1341,7 @@ function defineDspWorkletProcessors(AudioWorkletProcessor, registerProcessor) {
   class ElectricLeadProcessor extends InstrumentProcessor {
     static maxVoices = LEAD_MAX_VOICES;
     static qualities = Object.keys(LEAD_QUALITIES);
+    static hasPalmMute = true;
 
     static estimateVoice(note, sampleRate) {
       const quality = LEAD_QUALITIES[note.quality];

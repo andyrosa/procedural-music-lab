@@ -28,9 +28,12 @@
   });
 
   engine.registerPreset('pedal-steel', {
+    base: 'electric-guitar',
     description: 'The electric guitar string picked away from the bridge, for slides.',
-    source: { type: 'electricLead', quality: 'high', pluckPos: 0.3, pickupPos: 0.14 },
-    chain: [{ type: 'filter', filterType: 'lowpass', freq: 3600, qFactor: -2 }],
+    pluckPos: 0.3,
+    pickupPos: 0.14,
+    amp: 'warm',
     bus: 'delay',
+    defaultGain: 0.2,
   });
 }(typeof window !== 'undefined' ? window : globalThis));

@@ -37,9 +37,10 @@ function createSongLoader() {
   const workletSource = fs.readFileSync(path.join(__dirname, 'dsp-worklet.js'), 'utf8');
   vm.runInContext(workletSource, context, { filename: 'dsp-worklet.js' });
   const engine = sandbox.AudioEngine;
-  // The file in instruments/ that registers each preset.
+  // The file in instruments/ that registers each preset and each meta instrument.
   const presetFiles = new Map();
   const registerPreset = engine.registerPreset;
+  const registerInstrument = engine.registerInstrument;
   const instrumentsDir = path.join(__dirname, 'instruments');
   if (fs.existsSync(instrumentsDir)) {
     const instFiles = fs.readdirSync(instrumentsDir).filter(function (name) { return name.endsWith('.js'); }).sort();
@@ -50,10 +51,15 @@ function createSongLoader() {
         registerPreset(presetName, patchDef);
         presetFiles.set(presetName, instFile);
       };
+      engine.registerInstrument = function (instrumentName, instrumentDef) {
+        registerInstrument(instrumentName, instrumentDef);
+        presetFiles.set(instrumentName, instFile);
+      };
       vm.runInContext(instSource, context, { filename: 'instruments/' + instFile });
     }
   }
   engine.registerPreset = registerPreset;
+  engine.registerInstrument = registerInstrument;
 
   // The definition that each song passed to registerSong, in the order of engine.SONGS. The engine keeps only the
   // resolved instruments, which do not name their presets.

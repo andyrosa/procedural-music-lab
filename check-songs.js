@@ -30,13 +30,19 @@ function readPagePresetFiles(page) {
 }
 
 // A page that plays the songs registers only the presets of the files it loads, and a song with another preset
-// fails to register there, although it loads here, where every preset file is loaded.
-function listUnloadedPresets(definition, presetFiles, page, pagePresetFiles) {
+// fails to register there, although it loads here, where every preset file is loaded. A preset also needs the file
+// of each preset that it is based on.
+function listUnloadedPresets(definition, presets, presetFiles, page, pagePresetFiles) {
   const issues = [];
   for (const [partName, part] of Object.entries(definition.instruments)) {
-    const presetFile = presetFiles.get(part.preset);
-    if (presetFile !== undefined && !pagePresetFiles.has(presetFile)) {
-      issues.push(partName + ': preset ' + part.preset + ' is in instruments/' + presetFile + ', which ' + page + ' does not load');
+    const reportedFiles = new Set();
+    for (let presetName = part.preset; presetFiles.has(presetName); presetName = presets[presetName].base) {
+      const presetFile = presetFiles.get(presetName);
+      if (!pagePresetFiles.has(presetFile) && !reportedFiles.has(presetFile)) {
+        reportedFiles.add(presetFile);
+        const basedOn = presetName === part.preset ? '' : ' is based on ' + presetName + ', which';
+        issues.push(partName + ': preset ' + part.preset + basedOn + ' is in instruments/' + presetFile + ', which ' + page + ' does not load');
+      }
     }
   }
   return issues;
@@ -57,7 +63,7 @@ function main(args) {
       const song = load(path.join(dir, file));
       const issues = Array.from(engine.lintSong(song.index));
       if (pagePresetFiles) {
-        issues.push(...listUnloadedPresets(definitions[song.index], presetFiles, page, pagePresetFiles));
+        issues.push(...listUnloadedPresets(definitions[song.index], engine.PRESETS, presetFiles, page, pagePresetFiles));
       }
       for (const issue of issues) {
         console.error(file + ': ' + issue);

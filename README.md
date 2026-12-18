@@ -66,7 +66,7 @@ See [song-format.md](song-format.md) for the declarative song schema, `catalog.j
 
 Run `node check-songs.js` before rendering. Use `--songs-dir <path>` for another collection. The checker loads trusted JavaScript song files and presets, skips `catalog.js`, and needs no browser. It exits with status 1 if it finds problems, including misaligned barlines, missing patterns or instruments, fixed lowpass filters below the highest played note, or high overdrive gain.
 
-Use `--page <html file>` to check the songs against a page that plays them, for example `node check-songs.js --songs-dir ../game/songs --page ../game/index.html`. The checker reads which files of `instruments/` the page loads with `script` elements, and reports each song part whose preset is in another file, because that song fails to register on the page.
+Use `--page <html file>` to check the songs against a page that plays them, for example `node check-songs.js --songs-dir ../game/songs --page ../game/index.html`. The checker reads which files of `instruments/` the page loads with `script` elements, and reports each song part whose preset, or a preset that it is based on, is in another file, because that song fails to register on the page.
 
 See the [preset library](song-format.md#built-in-presets) for the instruments that songs share. The [synthesis notes](song-format.md#synthesis-pitfalls) explain how to interpret warnings and use pitch-relative filters.
 
