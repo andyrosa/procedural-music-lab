@@ -10,16 +10,7 @@
     reverbSend: 0.12,
     delaySend: 0.0,
     instruments: {
-      slapBass: {
-        preset: 'electric-bass',
-        source: { style: 'slap', pluckPos: 0.28 },
-        chain: [
-          { type: 'filter', filterType: 'lowshelf', freq: 85, gainDb: 4.0 },
-          { type: 'filter', filterType: 'peaking', freq: 480, qFactor: 1.0, gainDb: -4.5 },
-          { type: 'filter', filterType: 'peaking', freq: 2600, qFactor: 1.2, gainDb: 5.5 },
-          { type: 'filter', filterType: 'lowpass', freq: 6500, qFactor: 0.7 },
-        ],
-      },
+      slapBass: { preset: 'electric-bass-slap' },
     },
     score: {
       bpm: 112,

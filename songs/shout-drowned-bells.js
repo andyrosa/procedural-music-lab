@@ -3,103 +3,23 @@
 
   // Shout, by Roland Orzabal and Ian Stanley. An instrumental variation.
   // At 107 bpm the two delay lines answer in eighths and dotted eighths.
-  const filter = (filterType, freq, qFactor = -2, freqEnd) =>
-    ({ type: 'filter', filterType, freq, qFactor, freqEnd });
-  const modes = rows => rows.map(([ratio, gain, decay]) => ({ ratio, gain, decay }));
-  const env = (attack, holdRatio, release) => ({ attack, holdRatio, sustainRatio: 1, release });
   const instruments = {
-    // A low hum, a beating pair at the strike pitch and a short minor third.
-    // As the upper modes die away the listener is left with an open octave.
-    bell: {
-      source: { type: 'modal', exciterMix: .094, exciterSec: .014, modes: modes([
-        [.5, .36, 1.34], [1, .52, 1.16], [1.004, .26, .91], [1.194, .13, .29],
-        [1.504, .14, .54], [2.006, .23, .48], [2.663, .094, .19],
-        [3.02, .064, .27], [4.17, .045, .11], [5.43, .043, .052],
-      ]) },
-      env: env(.004, .76, .74), bus: 'delay', busGain: 1.29,
-    },
-    glass: {
-      source: { type: 'modal', exciterMix: .19, exciterSec: .006, modes: modes([
-        [1, .7, .23], [2.003, .28, .147], [3.994, .22, .063],
-        [5.36, .091, .042], [7.14, .073, .025],
-      ]) },
-      env: env(.002, .72, .24), bus: 'delay',
-    },
-    piano: {
-      preset: 'bank-concert-piano', pan: -.12, busGain: 1.06,
-      chain: [filter('highpass', 65), filter('lowpass', 5200)],
-    },
-    guitar: {
-      preset: 'electric-lead-direct', pan: .19, busGain: .76,
-      chain: [filter('highpass', 148), filter('lowpass', 4150)],
-    },
-    bass: {
-      preset: 'electric-bass', source: { pluckPos: .19 }, busGain: .81,
-      chain: [filter('highpass', 32), filter('lowpass', 1820)],
-    },
-    current: {
-      source: { type: 'periodic', harmonics: [0, 1, .49, .24, .13, .07, .05, .04, .02] },
-      chain: [filter('lowpass', 490, 2, 96)],
-      env: env(.021, .87, .27), bus: 'dry', busGain: .58,
-    },
-    choir: {
-      source: { type: 'periodic', detuneCents: [-6, 1, 5], mainMix: .43,
-        harmonics: [0, 1, .65, .38, .23, .13, .05, .03, .04, .065, .08, .043, .025] },
-      vib: { rate: 4.7, depthRatio: .0023, ramp: .63 },
-      chain: [filter('highpass', 138), filter('lowpass', 870, -2, 3300)],
-      env: env(.54, .84, 1.44), bus: 'pump', busGain: 1.26,
-    },
-    // A narrow unison line threads through the wide chords in the last movement.
-    flare: {
-      source: { type: 'periodic', detuneCents: [-3, 3], mainMix: .55,
-        harmonics: [0, 1, .26, .43, .15, .22, .048, .073, .029, .022] },
-      vib: { rate: 5.3, depthRatio: .0054, ramp: .47 },
-      env: env(.084, .94, .37), bus: 'delay', pan: -.16,
-      chain: [filter('lowpass', 3100, -2, 1300)],
-    },
-    kick: {
-      source: { type: 'osc', wave: 'sine', startHz: 148, endHz: 49, pitchDecay: .048 },
-      layer: { type: 'noise', filter: filter('bandpass', 2300, .72), gain: .73, endGain: .001, decay: .035 },
-      env: env(.001, .24, .23), bus: 'dry',
-    },
-    snare: {
-      source: { type: 'noise' },
-      chain: [filter('highpass', 880), filter('lowpass', 9700, -1, 2900)],
-      layer: { type: 'tone', wave: 'triangle', startHz: 317, endHz: 174, gain: .87, decay: .203, bypassChain: true },
-      env: env(.001, .23, .29), bus: 'wet',
-    },
-    skin: {
-      source: { type: 'modal', pitchDrop: .32, pitchDropSec: .033, exciterMix: .69, modes: modes([
-        [1, .85, .141], [1.59, .4, .086], [2.17, .34, .06], [3.82, .18, .034], [5.7, .12, .023],
-      ]) },
-      env: env(.001, .83, .21), bus: 'wet',
-    },
-    wood: {
-      source: { type: 'modal', startHz: 477, exciterMix: .58, modes: modes([
-        [1, .63, .033], [1.78, .5, .017], [3.18, .5, .018], [4.9, .32, .011],
-      ]) },
-      env: env(.001, .41, .07), bus: 'delay', pan: .37, busGain: 1.49,
-    },
-    hats: {
-      source: { type: 'noise' }, chain: [filter('highpass', 6950), filter('lowpass', 12700)],
-      env: env(.001, .06, .105), bus: 'dry', pan: -.31, busGain: 1.58,
-    },
-    foam: {
-      source: { type: 'noise', loop: true },
-      chain: [filter('bandpass', 810, .67, 6100), filter('highpass', 1160)],
-      env: env(1.38, .95, .45), bus: 'wet',
-    },
-    crash: {
-      source: { type: 'noise' }, chain: [filter('highpass', 4500), filter('lowpass', 12500, -2, 5900)],
-      env: env(.005, 0, 1.41), bus: 'wet',
-    },
+    bell: { preset: 'church-bell' },
+    glass: { preset: 'fm-chime', busGain: 0.445 },
+    piano: { preset: 'bank-concert-piano', pan: -0.12, busGain: 0.81 },
+    guitar: { preset: 'electric-lead-direct', pan: 0.19, busGain: 0.615 },
+    bass: { preset: 'electric-bass', busGain: 0.443 },
+    current: { preset: 'octave-bass', busGain: 0.539 },
+    choir: { preset: 'string-pad', bus: 'pump', busGain: 0.692 },
+    flare: { preset: 'soft-horn', bus: 'delay', pan: -0.16, busGain: 0.744 },
+    kick: { preset: 'punch-kick', busGain: 0.494 },
+    snare: { preset: 'modal-snare', busGain: 2.81 },
+    skin: { preset: 'pitched-tom', busGain: 0.395 },
+    wood: { preset: 'wood-block', bus: 'delay', pan: 0.37, busGain: 0.686 },
+    hats: { preset: 'modal-hat', bus: 'dry', pan: -0.31, busGain: 0.924 },
+    foam: { preset: 'noise-riser', busGain: 6.27 },
+    crash: { preset: 'metal-crash' },
   };
-
-  // Leave headroom for simultaneous attacks in the two closing refrains.
-  // Trim after synthesis so the piano hammers and picks keep their touch.
-  for (const patch of Object.values(instruments)) {
-    patch.busGain = (patch.busGain ?? 1) * .76;
-  }
 
   const patterns = {};
   const sections = [];

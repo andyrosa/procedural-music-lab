@@ -109,6 +109,8 @@
   };
   const BACK_ROW_KINDS = ['keys', 'percussion', 'mallet', 'horn'];
   const FRONT_ROW_MAX_WIDTH = 6.5;
+  // Opposite corners of what the cameras frame when no one is on stage, because a sound effect has no performers.
+  const EMPTY_STAGE_CORNERS = [[-3, 0, -2], [3, 1.8, 1]];
 
   // The hi-hat stands on the audience's left because rock-drum-kit-smoke-test pans its kit left to right in
   // this order, so the picture matches the stereo image.
@@ -250,7 +252,9 @@
     if (/voice|vocal|vox|choir|sing|whistle/.test(name)) { return 'vocal'; }
     if (/horn|brass|trumpet|trombone|sax|flute/.test(name)) { return 'horn'; }
     // A bell without notes has no place on a mallet instrument's keys, so it is a percussionist's agogo bell.
-    if (/bell|chime/.test(name)) { return hasPitches ? 'mallet' : 'percussion'; }
+    if (/bell|chime/.test(name) && !hasPitches) { return 'percussion'; }
+    // Frequency modulation is how a keyboard makes a bell sound, so a keyboard player plays it.
+    if (/bell|chime/.test(name)) { return sourceType === 'fm' ? 'keys' : 'mallet'; }
     if (sourceType === 'bankPiano' || /grand/.test(name)) { return 'piano'; }
     if (/piano|organ|rhodes|clav|synth|pad|arp|keys/.test(name)) { return 'keys'; }
     if (/guitar|banjo|kora|steel|twang|ukulele|mandolin/.test(name)) { return 'guitar'; }
@@ -1574,7 +1578,8 @@
 
     function setSong(performance, mutedInstruments) {
       totalSteps = performance.totalSteps;
-      performers = assignPerformers(performance.instruments.map(function (instrument) {
+      const playedInstruments = performance.instruments.filter(function (instrument) { return !instrument.isSoundEffect; });
+      performers = assignPerformers(playedInstruments.map(function (instrument) {
         return Object.assign({ muted: mutedInstruments.includes(instrument.name) }, instrument);
       }), performance.songId);
       layoutStage(performers);
@@ -1590,7 +1595,7 @@
       });
       stagePoints = performers.reduce(function (corners, performer) {
         return corners.concat(performerBoxCorners(performer));
-      }, []);
+      }, performers.length === 0 ? EMPTY_STAGE_CORNERS : []);
       const stageZ = stagePoints.map(function (point) { return point[2]; });
       floor = {
         halfWidth: Math.ceil(Math.max.apply(null, stagePoints.map(function (point) { return Math.abs(point[0]); })) + FLOOR_MARGIN),
@@ -1762,7 +1767,7 @@
     }
 
     function start() {
-      if (performers.length === 0) {
+      if (floor === null) {
         throw new Error('Call setSong before starting the performance view.');
       }
       if (frameRequestId === null) {

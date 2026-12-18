@@ -42,7 +42,16 @@ Every song receives four internal mix buses routed into `songBus` and then into 
 
 ## Instruments
 
-Each entry under `instruments.<name>` defines a synthesizer patch.
+Each entry under `instruments.<name>` names a reusable instrument with `preset` and sets its place in the song's mix with `pan`, `bus`, and `busGain`:
+
+```javascript
+instruments: {
+  kick: { preset: 'click-kick' },
+  rhythm: { preset: 'crunch-rhythm', pan: -0.34, busGain: 0.16 },
+},
+```
+
+The sound of an instrument (`source`, `layer`, `vib`, `trem`, `chain`, `env`) belongs in a preset in [instruments/](instruments/), not in a song, so that other songs can use it. A sound effect that is not music, such as `helicopter-flyby`, keeps its own definitions. Choose a preset from [Built-in Presets](#built-in-presets). When none fits, add one to the file of its family. The engine still accepts the fields below in a song, as overrides of the preset.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -54,6 +63,8 @@ Each entry under `instruments.<name>` defines a synthesizer patch.
 | `env` | object | Amplitude envelope: `{ attack, holdRatio, sustainRatio, release }` (defaults: `0.006`, `0.72`, `0.85`, `0.04`). |
 | `chain` | array | Ordered filter and waveshaper stages applied after the source. |
 | `layer` | object | Optional transient or body layer summed with the main source. |
+| `parts` | array | Optional further sounds of the same hit (see [Parts and Room Echo](#parts-and-room-echo)). |
+| `isSoundEffect` | boolean | `true` for a sound that is not an instrument, such as `noise-riser`. It plays, but it has no performer and no staff in the sheet music. |
 | `vib` | object | Optional pitch vibrato LFO for `osc` and `periodic` sources: `{ rate, depthRatio, ramp, startDepth }`. |
 | `trem` | object | Optional amplitude tremolo LFO: `{ rate, depth, baseGain, wave, ramp }`. |
 | `bus` | string | Target bus: `dry`, `wet`, `delay`, or `pump` (default `wet`). |
@@ -64,6 +75,7 @@ Each entry under `instruments.<name>` defines a synthesizer patch.
 
 The performance view gives each instrument to a stick figure by the instrument's name, such as `bass`, `leadGuitar`, `organ`, `horn`, or `snare`, and by its source type when the name does not match a known instrument (`classifyInstrument` in [performance-view.js](performance-view.js)).
 A percussionist plays a triangle, bongo, wood block, or clave when the instrument's name contains `triang`, `bongo`, `block` or `wood`, or `clave`, and a conga otherwise (`percussionPieceFor`). All triangle sounds of one percussionist share one triangle.
+A keyboard player plays an instrument whose name contains `bell` or `chime` and whose source is `fm`, and a mallet player plays the other bells that have notes.
 An instrument named `agogo`, or named `bell` without notes, is played on an agogo, which a percussionist of its own holds and strikes. An agogo with notes, such as `agogo4`, has one bell for each pitch it plays, smaller for higher pitches. An agogo without notes has two bells: the low bell plays an instrument whose name contains `low`, such as `lowBell`, and the high bell plays the others.
 
 ### Built-in Presets
@@ -77,7 +89,116 @@ Use `Object.keys(AudioEngine.PRESETS)` to list loaded names. Use `AudioEngine.ge
 | `electric-lead-direct` | Clean electric pickup with a high shelf |
 | `electric-lead` | Overdriven electric lead with amp and cabinet filters |
 | `electric-rhythm` | Clean, right-panned electric guitar voiced for strummed chords |
-| `electric-bass` | Electric bass with finger, pick or slap excitation |
+| `electric-bass` | Electric bass played with the fingers |
+| `electric-bass-pick` | Electric bass played with a pick |
+| `electric-bass-slap` | Electric bass slapped with the thumb |
+
+Synthesized drums ([synth-drums.js](instruments/synth-drums.js)):
+
+| Preset | Sound |
+| --- | --- |
+| `synth-kick` | Sine kick with a fast pitch drop and no click |
+| `punch-kick` | Sine kick with a fast drop, a beater noise, and the resonance of the drumhead |
+| `synth-snare` | High-passed noise over a short triangle-wave drop |
+| `pitched-tom` | Sine tom that follows the note, with a second drumhead mode and a stick noise |
+| `closed-hat` | Short band-passed cluster of six metal partials |
+| `open-hat` | The closed-hat cluster with a longer decay |
+| `metal-ride` | Band-passed cluster of six metal partials with a long ring |
+| `noise-crash` | High-passed noise crash |
+| `long-crash` | Darker and longer high-passed noise crash |
+| `metal-crash` | Nine metal partials under bright noise |
+| `clap` | Band-passed noise clap |
+
+Resonating drums and drum layers ([modal-drums.js](instruments/modal-drums.js)):
+
+| Preset | Sound |
+| --- | --- |
+| `modal-kick` | Resonating drumhead kick with a pitch drop and a bright beater |
+| `dub-kick` | Round, low-passed drumhead kick |
+| `modal-snare` | Resonating drumhead with high-passed snare wires |
+| `dub-snare` | Drumhead snare with a dominant low mode |
+| `modal-tom` | Resonating drumhead tom |
+| `dub-tom` | Deep, long drumhead tom |
+| `rim-click` | Short wooden rim click |
+| `modal-hat` | Ten metal modes under band-passed noise |
+| `room-snare` | Snare made of its wires, its ringing shell, and the echo of a small room |
+
+Percussion and bells ([percussion.js](instruments/percussion.js)):
+
+| Preset | Sound |
+| --- | --- |
+| `shaker` | Short band-passed noise shaker |
+| `soft-shaker` | Softer, lower shaker with a slow attack |
+| `loose-shaker` | Bright shaker whose beads settle after the stroke |
+| `surdo` | Low Brazilian bass drum |
+| `talking-drum` | Band-passed hourglass drum with a deep pitch drop |
+| `frame-drum` | Frame drum struck near the rim |
+| `wood-block` | Short hollow wood block |
+| `triangle-open` | Triangle left to ring; Closely spaced modes produce beating |
+| `triangle-short` | Triangle stopped soon after the stroke |
+| `triangle-muted` | Triangle held while struck |
+| `agogo-high` | High bell of an agogo, at a fixed pitch |
+| `agogo-low` | Low bell of an agogo, at a fixed pitch |
+| `agogo-pitched` | Agogo bell that follows the note; The main resonance is split into three close modes |
+| `marimba` | Wooden bar with a tube resonance |
+| `church-bell` | Bell with a low hum, a beating pair at the strike pitch and a short minor third; The upper modes die away and leave an open octave |
+
+Synthesized basses ([synth-basses.js](instruments/synth-basses.js)):
+
+| Preset | Sound |
+| --- | --- |
+| `synth-bass` | Filtered sawtooth over a sine, with a fast filter sweep |
+| `dark-synth-bass` | Filtered sawtooth over a sine, with a low cutoff |
+| `sub-808` | Sine sub-bass with a pitch drop at the attack |
+| `pulse-bass` | Short bass with a strong octave and a noise attack |
+| `octave-bass` | Two slightly detuned voices, to double a bass an octave higher |
+| `drone-bass-g` | Sustained bass led by its second harmonic, balanced for a low G |
+| `drone-bass-e-flat` | Sustained bass led by its second harmonic, balanced for a low E flat |
+| `drone-bass-c` | Sustained bass led by its second harmonic, balanced for a low C |
+
+Plucked strings and guitars ([plucked-strings.js](instruments/plucked-strings.js)):
+
+| Preset | Sound |
+| --- | --- |
+| `plucked-bass` | Dark plucked-string bass |
+| `stick-bass` | Fretless bass with a slow vibrato |
+| `bright-pluck` | Bright unfiltered plucked string |
+| `mellow-guitar` | Low-passed clean electric guitar |
+| `folk-guitar` | Plucked acoustic guitar with a body peak |
+| `banjo` | Bright plucked string with a small-body peak |
+| `kora` | Plucked harp-lute with two body peaks |
+| `overdriven-rhythm` | Overdriven rhythm guitar for power chords |
+| `palm-muted-rhythm` | Overdriven rhythm guitar with short, darker notes |
+| `overdriven-lead` | Overdriven lead guitar with an upper-midrange peak |
+| `crunch-rhythm` | Lightly overdriven rhythm guitar with a dark cabinet |
+| `singing-lead` | Sustained overdriven lead guitar whose vibrato grows during the note |
+| `pedal-steel` | Sliding steel guitar with vibrato |
+
+Keyboards ([keyboards.js](instruments/keyboards.js)):
+
+| Preset | Sound |
+| --- | --- |
+| `electric-piano` | Electric piano made with frequency modulation |
+| `soft-electric-piano` | Softer electric piano with rolled-off lows and highs |
+| `muted-keys` | Short muted keys with a key click |
+| `fm-chime` | Soft keyboard chime |
+| `plain-organ` | Low-passed organ without a rotating speaker |
+| `tonewheel-organ` | Tonewheel organ through a rotating speaker |
+
+Synths, pads, and winds ([synths.js](instruments/synths.js)):
+
+| Preset | Sound |
+| --- | --- |
+| `supersaw` | Three detuned sawtooth voices |
+| `square-wave` | Filtered square wave |
+| `triangle-wave` | Filtered triangle wave |
+| `noise-riser` | Rising band-passed noise for a build or a swell |
+| `whistle` | Triangle-wave whistle with vibrato |
+| `string-pad` | Two detuned string voices |
+| `reed-pad` | Two detuned reed voices with a slow pitch drift |
+| `glass-pad` | Slow, soft pad of two detuned voices |
+| `soft-horn` | One soft horn; The second harmonic carries the line above chords |
+| `fm-horn` | Bright horn made with frequency modulation |
 
 The [rock kit](instruments/rock-drum-kit.js) supplies 12 parts in left-to-right order. Each call to `getRockDrumKit()` returns fresh preset references. Spread them into the song, then override individual parts as needed.
 
@@ -87,7 +208,7 @@ instruments: {
   kick: { preset: 'rock-kick', busGain: 0.8 },
   rideEdge: { preset: 'rock-ride-edge' }, // optional extra articulation
   rhythm: { preset: 'electric-rhythm' },
-  bass: { preset: 'electric-bass', source: { style: 'pick' } },
+  bass: { preset: 'electric-bass-pick' },
 },
 ```
 
@@ -127,6 +248,22 @@ chain: [{ type: 'filter', filterType: 'lowpass', freqMult: 6, freqEndMult: 2 }],
 ```
 
 Each endpoint can use either unit. A multiplier takes precedence over the corresponding Hz value. Both multipliers use the initial pitch after live transposition, so later bends and vibrato leave the cutoff trajectory unchanged. Relative frequencies are capped at half the sample rate. Each chord tone gets its own filter.
+
+### Parts and Room Echo
+
+One drum hit can hold several sounds: the snare wires, the ringing shell, and the echo of the room. They belong to one instrument, so a preset lists the further sounds in `parts`, and the song plays the instrument once per hit. The sheet music and the performance view then show one snare.
+
+| Field of a part | Unit | Description |
+| --- | --- | --- |
+| `patch` | | The sound: `source`, `layer`, `chain`, `env`, and optionally `bus` and `busGain`. The part uses the instrument's bus when `patch.bus` is missing. |
+| `gain` | ratio | Velocity relative to the hit. |
+| `pan` | -2 to 2 | Stereo position relative to the instrument's `pan`. |
+| `durSec` | seconds | Length of the part. |
+| `delaySec` | seconds | Time from the hit to the start of the part. |
+
+A room echo is a part with a delay. In `room-snare`, the first reflections start 0.031 s after the hit, and a second, shorter reflection and the low resonance of the room start about 0.15 s after it. A greater `delaySec` or `durSec` gives the impression of a larger room.
+
+The song's `reverbSend` is separate: it adds the same reverberation to every instrument on the `wet`, `delay`, and `pump` buses.
 
 ### Synthesis Pitfalls
 
@@ -212,21 +349,12 @@ Object `{ bars, tracks }` where `tracks` is an array of nested `grid`, `notes`, 
     id: 'minimal-pulse',
     title: 'Minimal Pulse',
     keyLabel: 'C minor',
-    description: 'Sine pitch-drop kick and resonant lowpass sawtooth bass',
+    description: 'Sine pitch-drop kick and filtered sawtooth bass',
     reverbSend: 0.25,
     delaySend: 0.15,
     instruments: {
-      kick: {
-        source: { type: 'osc', wave: 'sine', startHz: 130, endHz: 42, pitchDecay: 0.08 },
-        env: { attack: 0.002, holdRatio: 0.2, sustainRatio: 0.5, release: 0.12 },
-        bus: 'dry',
-      },
-      bass: {
-        source: { type: 'osc', wave: 'sawtooth' },
-        chain: [{ type: 'filter', filterType: 'lowpass', freq: 900, freqEnd: 260, qFactor: 1.5 }],
-        env: { attack: 0.005, holdRatio: 0.6, sustainRatio: 0.8, release: 0.04 },
-        bus: 'dry',
-      },
+      kick: { preset: 'synth-kick' },
+      bass: { preset: 'synth-bass' },
     },
     score: {
       bpm: 120,

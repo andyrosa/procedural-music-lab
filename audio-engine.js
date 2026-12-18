@@ -132,14 +132,29 @@
     return keeper;
   }
 
+  // An instrument's own patch, followed by the patches of its parts. A part takes its bus, level, and stereo position
+  // from the instrument, so that a song mixes the instrument as one sound.
+  function listPatches(instrument) {
+    const parts = (instrument.parts || []).map(function (part) {
+      return Object.assign({}, part.patch, {
+        bus: part.patch.bus || instrument.bus,
+        busGain: (instrument.busGain !== undefined ? instrument.busGain : 1) * (part.patch.busGain !== undefined ? part.patch.busGain : 1),
+        pan: clampValue((instrument.pan || 0) + part.pan, -1, 1),
+      });
+    });
+    return [instrument].concat(parts);
+  }
+
   function songUsesWorklet(songDef) {
     if (!songDef || !songDef.instruments) {
       return false;
     }
     const instNames = Object.keys(songDef.instruments);
     for (let nameIndex = 0; nameIndex < instNames.length; nameIndex++) {
-      const instSpec = songDef.instruments[instNames[nameIndex]];
-      if (instSpec && instSpec.source && WORKLET_PROCESSOR_BY_TYPE[instSpec.source.type]) {
+      const usesWorklet = listPatches(songDef.instruments[instNames[nameIndex]]).some(function (patch) {
+        return patch.source && WORKLET_PROCESSOR_BY_TYPE[patch.source.type];
+      });
+      if (usesWorklet) {
         return true;
       }
     }
@@ -650,6 +665,16 @@
     const sharedNodesToDispose = [];
     const noteWorklets = new Map();
     const instrumentNames = Object.keys(instruments);
+    const patchByName = Object.create(null);
+    const patchNamesByInstrument = Object.create(null);
+    instrumentNames.forEach(function (instName) {
+      patchNamesByInstrument[instName] = listPatches(instruments[instName]).map(function (patch, patchIndex) {
+        const patchName = patchIndex === 0 ? instName : instName + '/part' + patchIndex;
+        patchByName[patchName] = patch;
+        return patchName;
+      });
+    });
+    const patchNames = Object.keys(patchByName);
 
     function createWorklet(processor, note) {
       return new rootScope.AudioWorkletNode(audioCtx, processor, {
@@ -668,9 +693,9 @@
       noteWorklets.delete(node);
     }
 
-    for (let nameIndex = 0; nameIndex < instrumentNames.length; nameIndex++) {
-      const instName = instrumentNames[nameIndex];
-      const rawPatch = instruments[instName];
+    for (let nameIndex = 0; nameIndex < patchNames.length; nameIndex++) {
+      const instName = patchNames[nameIndex];
+      const rawPatch = patchByName[instName];
       const compiledChain = (rawPatch.chain || []).map(function (stage) {
         if (stage.type === 'shaper') {
           const curveData = engine.curves[stage.curve] || engine.curves.overdrive;
@@ -1181,13 +1206,27 @@
           event.vibratoCents
         );
       }
+
+      (patch.parts || []).forEach(function (part, partIndex) {
+        trigger({
+          inst: patchNamesByInstrument[event.inst][partIndex + 1],
+          note: event.note,
+          notes: event.notes,
+          vel: (event.vel !== undefined ? event.vel : (patch.defaultGain || 0.2)) * part.gain,
+          durSec: part.durSec,
+          graceOffset: (event.graceOffset || 0) + part.delaySec,
+        }, startTime, stepSeconds, velocityScale, transposeSemitones);
+      });
     }
 
     function setInstrumentMuted(instName, isMuted, rampSeconds) {
-      const muteGain = instrumentMuteGains[instName];
-      if (!muteGain) {
-        return;
-      }
+      (patchNamesByInstrument[instName] || []).forEach(function (patchName) {
+        setPatchMuted(patchName, isMuted, rampSeconds);
+      });
+    }
+
+    function setPatchMuted(patchName, isMuted, rampSeconds) {
+      const muteGain = instrumentMuteGains[patchName];
       const nowTime = audioCtx.currentTime;
       const targetGain = isMuted ? 0.0 : 1.0;
       muteGain.gain.cancelScheduledValues(nowTime);
@@ -1212,8 +1251,8 @@
         voice.port.postMessage({ type: 'reset' });
         releaseWorklet(voice);
       }
-      for (let nameIndex = 0; nameIndex < instrumentNames.length; nameIndex++) {
-        const instPatch = compiled[instrumentNames[nameIndex]];
+      for (let nameIndex = 0; nameIndex < patchNames.length; nameIndex++) {
+        const instPatch = compiled[patchNames[nameIndex]];
         if (instPatch && instPatch.workletNode && instPatch.workletNode.port) {
           instPatch.workletNode.port.postMessage({ type: 'reset' });
         }
@@ -1229,8 +1268,8 @@
     // message proves that the processor holds every note posted before it.
     function syncWorklets() {
       const replies = [];
-      for (let nameIndex = 0; nameIndex < instrumentNames.length; nameIndex++) {
-        const instPatch = compiled[instrumentNames[nameIndex]];
+      for (let nameIndex = 0; nameIndex < patchNames.length; nameIndex++) {
+        const instPatch = compiled[patchNames[nameIndex]];
         if (instPatch.workletNode) {
           replies.push(syncWorkletPort(instPatch.workletNode.port));
         }
@@ -1439,8 +1478,18 @@
   }
 
   function compileSong(songDef) {
-    for (const [name, patch] of Object.entries(songDef.instruments)) {
-      for (const stage of patch.chain || []) {
+    for (const [name, instrument] of Object.entries(songDef.instruments)) {
+      for (const part of instrument.parts || []) {
+        for (const key of ['pan', 'gain', 'durSec', 'delaySec']) {
+          if (!Number.isFinite(part[key])) {
+            throw new Error(name + ': each part needs a number for ' + key + '.');
+          }
+        }
+        if (!part.patch || !part.patch.source || part.patch.parts) {
+          throw new Error(name + ': each part needs a patch with a source and without parts of its own.');
+        }
+      }
+      for (const stage of listPatches(instrument).flatMap(function (patch) { return patch.chain || []; })) {
         if (stage.type !== 'filter') continue;
         for (const key of ['freqMult', 'freqEndMult']) {
           if (stage[key] !== undefined && (!Number.isFinite(stage[key]) || stage[key] <= 0)) {
@@ -2786,6 +2835,7 @@
       syncWorkletPort.toString(),
       createAudioEngine.toString(),
       buildSongBuses.toString(),
+      listPatches.toString(),
       createSongRuntime.toString(),
       hasRelativeCutoff.toString(),
       applyFilterChain.toString(),
@@ -3474,14 +3524,23 @@
     return svgs.join('\n');
   }
 
+  // A sound effect, such as a noise sweep, is not an instrument, so it gets no staff.
+  function listMusicalInstruments(songDef) {
+    return Object.keys(songDef.instruments).filter(function (instName) {
+      return songDef.instruments[instName].isSoundEffect !== true;
+    });
+  }
+
   function renderSongSheetMusicHtml(songIndexOrId, maxBars) {
     const resolvedIndex = resolveSongIndex(songIndexOrId);
     const compiled = REGISTERED_SONGS[resolvedIndex];
     const songDef = compiled.def;
     const bars = collectSongSheetBars(compiled, maxBars);
-    const instrumentOrder = Object.keys(songDef.instruments);
-    const systemsMarkup = buildSheetMusicSvgSystems(bars, instrumentOrder, songDef.instruments, SHEET_BARS_PER_SYSTEM,
-      computeInstrumentBaseVelocities(bars, instrumentOrder));
+    const instrumentOrder = listMusicalInstruments(songDef);
+    const systemsMarkup = instrumentOrder.length === 0
+      ? '  <p class="summary">This is a sound effect. It has no instruments and no sheet music.</p>'
+      : buildSheetMusicSvgSystems(bars, instrumentOrder, songDef.instruments, SHEET_BARS_PER_SYSTEM,
+        computeInstrumentBaseVelocities(bars, instrumentOrder));
     const titleText = escapeHtmlText(songDef.title);
     const metaParts = [songDef.keyLabel, songDef.score.bpm + ' BPM', bars.length + ' bars'];
     const swingLabel = formatSwingLabel(songDef.score);
@@ -3547,10 +3606,10 @@
       }
       return allBars[barIndex];
     });
-    const staffCount = instrumentNames.filter(function (instName) {
+    const instrumentOrder = listMusicalInstruments(songDef).filter(function (instName) { return instrumentNames.includes(instName); });
+    const staffCount = instrumentOrder.filter(function (instName) {
       return bars.some(function (bar) { return (bar.byInstrument[instName] || []).length > 0; });
     }).length;
-    const instrumentOrder = Object.keys(songDef.instruments).filter(function (instName) { return instrumentNames.includes(instName); });
     return {
       markup: buildSheetMusicSvgSystems(bars, instrumentOrder, songDef.instruments, bars.length,
         computeInstrumentBaseVelocities(allBars, instrumentOrder)),
@@ -3584,6 +3643,7 @@
       return {
         name: instName,
         sourceType: patch.source ? patch.source.type : '',
+        isSoundEffect: patch.isSoundEffect === true,
         pan: patch.pan || 0,
         notes: notes,
       };
