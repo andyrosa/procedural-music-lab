@@ -1,25 +1,65 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { createSongLoader, listSongs } = require('./song-loader');
 
-function main(args) {
-  let dir = path.join(__dirname, 'songs');
-  if (args.length) {
-    if (args.length !== 2 || args[0] !== '--songs-dir') {
-      throw new Error('Usage: node check-songs.js [--songs-dir <directory>]');
-    }
-    dir = path.resolve(args[1]);
+const SONGS_DIR_OPTION = '--songs-dir';
+const PAGE_OPTION = '--page';
+const USAGE = 'Usage: node check-songs.js [' + SONGS_DIR_OPTION + ' <directory>] [' + PAGE_OPTION + ' <html file>]';
+const HTML_COMMENT = /<!--[\s\S]*?-->/g;
+const PRESET_SCRIPT = /<script\b[^>]*\bsrc\s*=\s*["'](?:[^"']*\/)?instruments\/([^"'/?#]+\.js)["']/gi;
+
+function readOptions(args) {
+  const options = { [SONGS_DIR_OPTION]: null, [PAGE_OPTION]: null };
+  if (args.length % 2 !== 0) throw new Error(USAGE);
+  for (let argIndex = 0; argIndex < args.length; argIndex += 2) {
+    const name = args[argIndex];
+    if (!Object.hasOwn(options, name) || options[name] !== null) throw new Error(USAGE);
+    options[name] = args[argIndex + 1];
   }
+  return options;
+}
+
+// The preset files that a page loads with script elements, such as keyboards.js for instruments/keyboards.js.
+function readPagePresetFiles(page) {
+  const html = fs.readFileSync(page, 'utf8').replace(HTML_COMMENT, '');
+  const presetFiles = new Set(Array.from(html.matchAll(PRESET_SCRIPT), match => match[1]));
+  if (!presetFiles.size) throw new Error(page + ' loads no preset file from instruments/.');
+  return presetFiles;
+}
+
+// A page that plays the songs registers only the presets of the files it loads, and a song with another preset
+// fails to register there, although it loads here, where every preset file is loaded.
+function listUnloadedPresets(definition, presetFiles, page, pagePresetFiles) {
+  const issues = [];
+  for (const [partName, part] of Object.entries(definition.instruments)) {
+    const presetFile = presetFiles.get(part.preset);
+    if (presetFile !== undefined && !pagePresetFiles.has(presetFile)) {
+      issues.push(partName + ': preset ' + part.preset + ' is in instruments/' + presetFile + ', which ' + page + ' does not load');
+    }
+  }
+  return issues;
+}
+
+function main(args) {
+  const options = readOptions(args);
+  const dir = options[SONGS_DIR_OPTION] === null ? path.join(__dirname, 'songs') : path.resolve(options[SONGS_DIR_OPTION]);
+  const page = options[PAGE_OPTION];
+  const pagePresetFiles = page === null ? null : readPagePresetFiles(page);
   const files = listSongs(dir);
   if (!files.length) throw new Error('No song files found in ' + dir);
   let count = 0;
   for (const file of files) {
     try {
       // Isolate files so a broken song cannot affect later checks.
-      const { engine, load } = createSongLoader();
+      const { engine, load, definitions, presetFiles } = createSongLoader();
       const song = load(path.join(dir, file));
-      for (const issue of engine.lintSong(song.index)) {
+      const issues = Array.from(engine.lintSong(song.index));
+      if (pagePresetFiles) {
+        issues.push(...listUnloadedPresets(definitions[song.index], presetFiles, page, pagePresetFiles));
+      }
+      for (const issue of issues) {
         console.error(file + ': ' + issue);
         count++;
       }
