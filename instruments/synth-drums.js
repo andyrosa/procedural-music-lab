@@ -122,24 +122,6 @@
     bus: 'wet',
   });
 
-  engine.registerPreset('noise-crash', {
-    description: 'High-passed noise crash.',
-    source: { type: 'noise', loop: true },
-    chain: [{ type: 'filter', filterType: 'highpass', freq: 4500 }],
-    env: { attack: 0.004, holdRatio: 0, release: 0.02 },
-    defaultDurSec: 1.35,
-    bus: 'wet',
-  });
-
-  engine.registerPreset('long-crash', {
-    description: 'Darker and longer high-passed noise crash.',
-    source: { type: 'noise', loop: true },
-    chain: [{ type: 'filter', filterType: 'highpass', freq: 3800 }],
-    env: { attack: 0.005, holdRatio: 0, release: 0.03 },
-    defaultDurSec: 1.8,
-    bus: 'wet',
-  });
-
   engine.registerPreset('metal-crash', {
     description: 'Nine metal partials under bright noise.',
     source: {

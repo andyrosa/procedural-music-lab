@@ -46,8 +46,8 @@ Each entry under `instruments.<name>` names a reusable instrument with `preset` 
 
 ```javascript
 instruments: {
-  kick: { preset: 'click-kick' },
-  rhythm: { preset: 'crunch-rhythm', pan: -0.34, busGain: 0.16 },
+  kick: { preset: 'modal-kick' },
+  rhythm: { preset: 'electric-rhythm', pan: -0.34, busGain: 0.8 },
 },
 ```
 
@@ -104,8 +104,6 @@ Synthesized drums ([synth-drums.js](instruments/synth-drums.js)):
 | `closed-hat` | Short band-passed cluster of six metal partials |
 | `open-hat` | The closed-hat cluster with a longer decay |
 | `metal-ride` | Band-passed cluster of six metal partials with a long ring |
-| `noise-crash` | High-passed noise crash |
-| `long-crash` | Darker and longer high-passed noise crash |
 | `metal-crash` | Nine metal partials under bright noise |
 | `clap` | Band-passed noise clap |
 
@@ -150,7 +148,6 @@ Synthesized basses ([synth-basses.js](instruments/synth-basses.js)):
 | `synth-bass` | Filtered sawtooth over a sine, with a fast filter sweep |
 | `dark-synth-bass` | Filtered sawtooth over a sine, with a low cutoff |
 | `sub-808` | Sine sub-bass with a pitch drop at the attack |
-| `pulse-bass` | Short bass with a strong octave and a noise attack |
 | `octave-bass` | Two slightly detuned voices, to double a bass an octave higher |
 | `drone-bass-g` | Sustained bass led by its second harmonic, balanced for a low G |
 | `drone-bass-e-flat` | Sustained bass led by its second harmonic, balanced for a low E flat |
@@ -160,29 +157,15 @@ Plucked strings and guitars ([plucked-strings.js](instruments/plucked-strings.js
 
 | Preset | Sound |
 | --- | --- |
-| `plucked-bass` | Dark plucked-string bass |
-| `stick-bass` | Fretless bass with a slow vibrato |
-| `bright-pluck` | Bright unfiltered plucked string |
-| `mellow-guitar` | Low-passed clean electric guitar |
-| `folk-guitar` | Plucked acoustic guitar with a body peak |
-| `banjo` | Bright plucked string with a small-body peak |
-| `kora` | Plucked harp-lute with two body peaks |
-| `overdriven-rhythm` | Overdriven rhythm guitar for power chords |
-| `palm-muted-rhythm` | Overdriven rhythm guitar with short, darker notes |
-| `overdriven-lead` | Overdriven lead guitar with an upper-midrange peak |
-| `crunch-rhythm` | Lightly overdriven rhythm guitar with a dark cabinet |
-| `singing-lead` | Sustained overdriven lead guitar whose vibrato grows during the note |
-| `pedal-steel` | Sliding steel guitar with vibrato |
+| `banjo` | Acoustic guitar string picked at the bridge, over a small resonant body |
+| `kora` | Acoustic guitar string plucked near the middle, with two calabash body peaks |
+| `pedal-steel` | Electric guitar string picked away from the bridge, for slides |
 
 Keyboards ([keyboards.js](instruments/keyboards.js)):
 
 | Preset | Sound |
 | --- | --- |
-| `electric-piano` | Electric piano made with frequency modulation |
-| `soft-electric-piano` | Softer electric piano with rolled-off lows and highs |
-| `muted-keys` | Short muted keys with a key click |
 | `fm-chime` | Soft keyboard chime |
-| `plain-organ` | Low-passed organ without a rotating speaker |
 | `tonewheel-organ` | Tonewheel organ through a rotating speaker |
 
 Synths, pads, and winds ([synths.js](instruments/synths.js)):

@@ -30,25 +30,6 @@
     bus: 'dry',
   });
 
-  engine.registerPreset('pulse-bass', {
-    description: 'Short bass with a strong octave and a noise attack.',
-    source: {
-      type: 'periodic',
-      detuneCents: [-8],
-      harmonics: [0, 0.36, 0.8, 0.65, 0.46, 0.22, 0.34, 0.07, 0.09, 0.055, 0.085, 0.04, 0.045],
-    },
-    layer: {
-      type: 'noise',
-      filter: { filterType: 'bandpass', freq: 1640, qFactor: 0.8 },
-      gain: 0.19,
-      endGain: 0.001,
-      decay: 0.042,
-    },
-    chain: [{ type: 'filter', filterType: 'lowpass', freq: 1140, qFactor: -2 }],
-    env: { attack: 0.005, holdRatio: 0.44, release: 0.19, sustainRatio: 0.7 },
-    bus: 'dry',
-  });
-
   engine.registerPreset('octave-bass', {
     description: 'Two slightly detuned voices, to double a bass an octave higher.',
     source: {
