@@ -636,6 +636,17 @@
       display: none;
     }
 
+    /* The stage is the first thing in the performance view, and the transport and sliders follow the camera buttons under it. */
+    body.is-performance-view .performance-view {
+      order: 1;
+    }
+
+    body.is-performance-view .topbar {
+      order: 2;
+      position: static;
+      margin: 8px 0 0;
+    }
+
     .performance-view {
       display: flex;
       flex-direction: column;
@@ -1198,6 +1209,11 @@
     <div id="errorBanner" class="error-banner is-hidden" role="alert"></div>
 
     <section id="performanceSection" class="performance-view is-hidden" aria-label="Performance">
+      <div class="performance-stage">
+        <canvas id="performanceCanvas" role="img"></canvas>
+        <button type="button" id="performancePrompt" class="performance-prompt primary is-hidden">Click or press a key to start</button>
+      </div>
+      <div id="performanceScore" class="performance-score is-hidden" aria-live="off"></div>
       <div class="performance-bar">
         <div id="performanceCameras" class="performance-cameras" role="group" aria-label="Camera"></div>
         <div class="performance-actions">
@@ -1206,11 +1222,6 @@
           <button type="button" id="performanceCloseBtn">Song list</button>
         </div>
       </div>
-      <div class="performance-stage">
-        <canvas id="performanceCanvas" role="img"></canvas>
-        <button type="button" id="performancePrompt" class="performance-prompt primary is-hidden">Click or press a key to start</button>
-      </div>
-      <div id="performanceScore" class="performance-score is-hidden" aria-live="off"></div>
     </section>
 
     <div class="table-wrap">
@@ -1296,6 +1307,8 @@
       const VIEW_MODE_SHEET = 'sheet';
       const VIEW_MODE_PERFORMANCE = 'performance';
       const CAMERA_PARAM = 'cam';
+      const PLAY_ALL_PARAM = 'playall';
+      const PLAY_ALL_ENABLED_VALUE = '1';
       const STEPS_PER_BAR = 16;
       const AUTOPLAY_CHECK_DELAY_MS = 120;
       const START_PROMPT_TEXT = 'Click or press a key to start';
@@ -1652,13 +1665,16 @@
         return shareUrl.toString();
       }
 
-      function buildPerformanceShareUrl(songIndex, song, cameraId) {
+      function buildPerformanceShareUrl(songIndex, song, cameraId, continuesWithFollowingSongs) {
         const urlText = buildSongShareUrl(songIndex, song, true, VIEW_MODE_PERFORMANCE);
         if (!urlText) {
           return null;
         }
         const performanceUrl = new URL(urlText);
         performanceUrl.searchParams.set(CAMERA_PARAM, cameraId);
+        if (continuesWithFollowingSongs) {
+          performanceUrl.searchParams.set(PLAY_ALL_PARAM, PLAY_ALL_ENABLED_VALUE);
+        }
         return performanceUrl.toString();
       }
 
@@ -1913,7 +1929,7 @@
         const boundButton = activeShareTarget.button;
         closeShareMenu();
         clearError();
-        copyLink(buildPerformanceShareUrl(boundIndex, boundSong, window.PerformanceView.DEFAULT_CAMERA), boundButton, showShareIcon);
+        copyLink(buildPerformanceShareUrl(boundIndex, boundSong, window.PerformanceView.DEFAULT_CAMERA, false), boundButton, showShareIcon);
       });
 
       shareMenuOpenPerformance.addEventListener('click', function () {
@@ -1935,7 +1951,8 @@
 
       performanceCopyLinkBtn.addEventListener('click', function () {
         clearError();
-        copyLink(buildPerformanceShareUrl(performanceSongIndex, audioEngine.SONGS[performanceSongIndex], performanceView.getCamera()), performanceCopyLinkBtn, function (copyButton) {
+        const isPlayAllRunning = Boolean(player.getState().playAllMode);
+        copyLink(buildPerformanceShareUrl(performanceSongIndex, audioEngine.SONGS[performanceSongIndex], performanceView.getCamera(), isPlayAllRunning), performanceCopyLinkBtn, function (copyButton) {
           setTextIfChanged(copyButton, 'Copy performance link');
         });
       });
@@ -2353,16 +2370,14 @@
           lengthCell.className = 'col-bpm col-spec';
           lengthCell.setAttribute('data-label', 'Length');
           const fullSec = Math.round(song.loopDurationSeconds);
+          lengthCell.appendChild(document.createTextNode(formatTime(fullSec)));
           if (song.playPercent && song.playPercent < 100) {
             const partialSec = Math.round(song.loopDurationSeconds * (song.playPercent / 100));
-            lengthCell.appendChild(document.createTextNode(formatTime(partialSec)));
             const partialBadge = document.createElement('span');
             partialBadge.className = 'partial-badge';
             partialBadge.textContent = song.playPercent + '%';
-            partialBadge.title = 'Plays ' + song.playPercent + '% of ' + formatTime(fullSec) + ' in Play All and in-game';
+            partialBadge.title = 'A game plays ' + song.playPercent + '% of the song, ' + formatTime(partialSec) + '. Loop and Play All play all of it.';
             lengthCell.appendChild(partialBadge);
-          } else {
-            lengthCell.textContent = formatTime(fullSec);
           }
 
           const sizeCell = document.createElement('td');
@@ -2743,21 +2758,32 @@
       function autoPlayFromQuery(forceSongIndex) {
         const params = new URLSearchParams(window.location.search);
         const requestedSong = params.get('song');
+        const requestedPlayAll = params.get(PLAY_ALL_PARAM);
+        if (requestedPlayAll !== null && requestedPlayAll !== PLAY_ALL_ENABLED_VALUE) {
+          showError('Unknown ' + PLAY_ALL_PARAM + ' value: ' + requestedPlayAll + '. Use ' + PLAY_ALL_PARAM + '=' + PLAY_ALL_ENABLED_VALUE + '.');
+          return;
+        }
+        const isPlayAllRequested = requestedPlayAll === PLAY_ALL_ENABLED_VALUE;
         let matchedIndex = -1;
         if (typeof forceSongIndex === 'number' && forceSongIndex >= 0) {
           matchedIndex = forceSongIndex;
-        } else {
-          if (requestedSong === null) {
-            if (requestedViewParam === VIEW_MODE_PERFORMANCE) {
-              showError('Missing song parameter for performance view.');
-            }
-            return;
-          }
+        } else if (requestedSong !== null) {
           matchedIndex = findSongIndexByTitle(requestedSong);
           if (matchedIndex === -1) {
             showError('Unknown song: ' + requestedSong);
             return;
           }
+        } else if (isPlayAllRequested) {
+          if (audioEngine.SONGS.length === 0) {
+            showError('The catalog has no songs to play.');
+            return;
+          }
+          matchedIndex = 0;
+        } else {
+          if (requestedViewParam === VIEW_MODE_PERFORMANCE) {
+            showError('Missing song parameter for performance view.');
+          }
+          return;
         }
         const requestedInstParam = params.get('inst');
         if (requestedInstParam !== null) {
@@ -2780,7 +2806,11 @@
         const startBar = /^\d+$/.test(barParam) ? Number(barParam) : 1;
         const startSeconds = parseStartTime(params.get('t') || params.get('time'));
         function playFromQuery() {
-          player.play(matchedIndex, null, startBar, startSeconds);
+          if (isPlayAllRequested) {
+            player.playAllFrom(matchedIndex, startBar, startSeconds);
+          } else {
+            player.play(matchedIndex, null, startBar, startSeconds);
+          }
         }
         clearError();
         if (requestedViewParam === VIEW_MODE_PERFORMANCE) {

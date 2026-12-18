@@ -1784,17 +1784,23 @@
       return state.elapsedOffsetSeconds + Math.max(0, nowTime - state.clipStartAudioTime);
     }
 
+    // The catalog's playPercent shortens a song only for a host that ends songs itself through onSongEnd, such as a game radio.
+    // A loop and Play All play the whole song.
+    function countPlayedSteps(compiled, playAllMode) {
+      const totalSongSteps = compiled.totalBars * STEPS_PER_BAR;
+      const playPct = compiled.playPercent > 0 && compiled.playPercent < 100 ? compiled.playPercent : 100;
+      const isShortened = !playAllMode && typeof onSongEnd === 'function' && playPct < 100;
+      return isShortened
+        ? Math.max(STEPS_PER_BAR, Math.round(totalSongSteps * (playPct / 100)))
+        : totalSongSteps;
+    }
+
     function getPublicState() {
       const desc = SONG_DESCRIPTORS[state.songIndex] || null;
       const compiled = REGISTERED_SONGS[state.songIndex] || null;
       const effectiveBpm = compiled ? getEffectiveBpm(compiled) : (desc ? desc.bpm : 0);
       const isLooping = !state.playAllMode && typeof onSongEnd !== 'function';
-      const playPct = compiled && compiled.playPercent > 0 && compiled.playPercent < 100 ? compiled.playPercent : 100;
-      const effectiveSteps = compiled
-        ? (!isLooping && playPct < 100
-          ? Math.max(STEPS_PER_BAR, Math.round(compiled.totalBars * STEPS_PER_BAR * (playPct / 100)))
-          : compiled.totalBars * STEPS_PER_BAR)
-        : 0;
+      const effectiveSteps = compiled ? countPlayedSteps(compiled, state.playAllMode) : 0;
       const effectiveLoopSec = compiled ? effectiveSteps * (60 / effectiveBpm / 4) : (desc ? desc.loopDurationSeconds : 0);
       let elapsedSeconds = 0;
       let sectionLabel = '';
@@ -2026,10 +2032,8 @@
 
         const hasSongEndCallback = typeof onSongEnd === 'function';
         const isLooping = !playAllMode && !hasSongEndCallback;
-        const playPct = compiled.playPercent > 0 && compiled.playPercent < 100 ? compiled.playPercent : 100;
-        const playSteps = !isLooping && playPct < 100
-          ? Math.max(STEPS_PER_BAR, Math.round(totalSongSteps * (playPct / 100)))
-          : totalSongSteps;
+        const playSteps = countPlayedSteps(compiled, playAllMode);
+        const isShortened = playSteps < totalSongSteps;
         // Keep the grid aligned to the requested time, even between sixteenth notes.
         let nextStepTime = startAudioTime + (initialStep * initialStepSeconds - initialPosition);
         let nextStepIndex = initialStep;
@@ -2047,12 +2051,12 @@
                 clearInterval(state.schedulerTimerId);
                 state.schedulerTimerId = null;
               }
-              if (playPct < 100 && buses && buses.songBus) {
+              if (isShortened && buses && buses.songBus) {
                 const fadeAt = Math.max(engine.audioCtx.currentTime, nextStepTime);
                 buses.songBus.gain.setValueAtTime(1.0, fadeAt);
                 buses.songBus.gain.linearRampToValueAtTime(GAIN_FLOOR, fadeAt + 0.18);
               }
-              const remainingSeconds = Math.max(0, nextStepTime - engine.audioCtx.currentTime) + (playPct < 100 ? 0.18 : 0) + (playAllMode ? state.gapSeconds : 0);
+              const remainingSeconds = Math.max(0, nextStepTime - engine.audioCtx.currentTime) + (isShortened ? 0.18 : 0) + (playAllMode ? state.gapSeconds : 0);
               state.gapTimerId = setTimeout(function () {
                 if (currentSession === state.sessionId && state.playing) {
                   if (playAllMode) {
@@ -2126,13 +2130,22 @@
       });
     }
 
-    function play(songIndexOrId, durationSeconds, startBar, startSeconds) {
-      const resolvedIndex = resolveSongIndex(songIndexOrId);
-      // Use the one-based sheet number and schedule the downbeat directly, before any audio starts.
-      const startStep = Number.isInteger(startBar) && startBar >= 1 && startBar <= REGISTERED_SONGS[resolvedIndex].totalBars
+    // Use the one-based sheet number and schedule the downbeat directly, before any audio starts.
+    function firstStepOfBar(songIndex, startBar) {
+      return Number.isInteger(startBar) && startBar >= 1 && startBar <= REGISTERED_SONGS[songIndex].totalBars
         ? (startBar - 1) * STEPS_PER_BAR
         : 0;
-      startSongInternal(resolvedIndex, false, durationSeconds === undefined ? null : durationSeconds, DEFAULT_GAP_SECONDS, startStep, false, startSeconds);
+    }
+
+    function play(songIndexOrId, durationSeconds, startBar, startSeconds) {
+      const resolvedIndex = resolveSongIndex(songIndexOrId);
+      startSongInternal(resolvedIndex, false, durationSeconds === undefined ? null : durationSeconds, DEFAULT_GAP_SECONDS, firstStepOfBar(resolvedIndex, startBar), false, startSeconds);
+    }
+
+    // Plays the given song and then each following song, as playAll does from the first song.
+    function playAllFrom(songIndexOrId, startBar, startSeconds) {
+      const resolvedIndex = resolveSongIndex(songIndexOrId);
+      startSongInternal(resolvedIndex, true, null, DEFAULT_GAP_SECONDS, firstStepOfBar(resolvedIndex, startBar), false, startSeconds);
     }
 
     function playAll(clipDurationSeconds, gapSeconds) {
@@ -2324,6 +2337,7 @@
     return {
       play: play,
       playAll: playAll,
+      playAllFrom: playAllFrom,
       next: next,
       pause: pause,
       resume: resume,

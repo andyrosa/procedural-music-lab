@@ -39,6 +39,8 @@ The song's `id` seeds the random numbers, so a song shows the same band to every
 The `Camera` buttons select a whole-stage camera (`Front`, `Left`, `Right`, `Overhead`, `Behind`, or `Orbit`), a close-up of one performer, or `Director`, the default, which cuts between stage cameras and performers every two bars.
 `Score` shows and hides the sheet music of the bar that is playing and the next bar, under the stage; it shows the instruments of the performer in the live close-up, or every instrument during a stage camera, and highlights the playing bar.
 `Copy performance link`, or `Copy link` in the `Performance` row of the `Share` menu, copies a `?song=<Title-or-URL>&view=performance&cam=<camera>` link that opens the performance with the selected camera and instrument mutes.
+The stage is at the top of the performance view, and the `Camera` buttons, the transport buttons, and the sliders are under it.
+Add `&playall=1` to a performance link to play the song and then each following song of the catalog, as `Play All` does, with `Next` to skip to the following song; without `song`, the link starts at the first song. For example, `?view=performance&playall=1` performs the whole catalog with the `Director` camera. `Copy performance link` adds `playall=1` while `Play All` is running.
 
 Platform and launch limits:
 

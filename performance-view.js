@@ -60,6 +60,8 @@
   const STICK_LENGTH = 0.34;
   // Hands that play a horizontal surface are above it, so they sort in front of it although it is nearer to the audience.
   const ARM_BIAS_OVER_SURFACE = 0.4;
+  // Sorts a body part directly in front of the items that it must cover, in meters.
+  const PART_SORT_STEP = 0.001;
   const STRUM_HALF_TRAVEL = 0.08;
   const STRUM_HALF_SECONDS = 0.08;
 
@@ -903,13 +905,16 @@
       const depth = mean(projected.map(function (point) { return point[2]; }));
       if (bias === UNDERLAY) {
         underlay.push({ depth: depth, projected: projected, draw: draw });
-      } else {
-        items.push({ sortDepth: depth - bias, depth: depth, projected: projected, draw: draw });
+        return;
       }
+      const item = { sortDepth: depth - bias, depth: depth, projected: projected, draw: draw };
+      items.push(item);
+      return item;
     }
 
+    // Returns the item that sorts the line, or undefined when a point of the line is behind the camera.
     function line(points, width, color, outlineColor, bias) {
-      push(points, bias, function (context, projected, depth) {
+      return push(points, bias, function (context, projected, depth) {
         const pixelsPerMeter = camera.focalPixels / depth;
         tracePath(context, projected);
         if (outlineColor) {
@@ -1003,14 +1008,33 @@
       const projectedFace = facePoints.map(function (point) { return camera.project(toWorld(performer, point)); });
       if (!projectedFace.includes(null)) {
         const anchorDepth = camera.depthOf(toWorld(performer, anchor));
-        items.push({
+        stack.sortItem = {
           sortDepth: anchorDepth,
           depth: anchorDepth,
           projected: projectedFace,
           draw: function (context, projected) { stack.renderInOrder(context, signedArea(projected) > 0); },
-        });
+        };
+        items.push(stack.sortItem);
       }
       return stack;
+    }
+
+    // Returns a group for the pieces of one body part, such as a head. Its items sort among themselves by depth, and
+    // the whole part is drawn as one item. placeInFrontOf sorts the part at its nearest item, or directly in front of
+    // the nearest of the given items when that is nearer, because sorting a head by depth draws it under the
+    // shoulders of an arm that is sorted nearer to the camera to stay over a drum or a guitar.
+    function createPart() {
+      const part = createGroup(performer, camera);
+      part.placeInFrontOf = function (behindItems) {
+        const sortDepths = behindItems.filter(Boolean).map(function (item) { return item.sortDepth; });
+        items.push({
+          sortDepth: Math.min.apply(null, sortDepths.concat(part.nearestSortDepth())) - PART_SORT_STEP,
+          depth: 0,
+          projected: [],
+          draw: function (context) { part.render(context); },
+        });
+      };
+      return part;
     }
 
     // Returns a group for the things beyond a wall, such as the case of a grand piano beyond its keyboard. Its items
@@ -1051,7 +1075,11 @@
       ball: ball,
       prism: prism,
       createStack: createStack,
+      createPart: createPart,
       createFarSide: createFarSide,
+      nearestSortDepth: function () {
+        return Math.min.apply(null, items.map(function (item) { return item.sortDepth; }));
+      },
       renderInOrder: renderInOrder,
       render: render,
       depth: camera.depthOf(toWorld(performer, [0, 0.9, 0.2])),
@@ -1135,6 +1163,7 @@
   }
 
   // armGroup is the group itself, or the stack of the instrument that the hands play.
+  // The returned head is the part that holds the hair and the face, to which a caller can add a mouth.
   function drawFigure(group, armGroup, performer, pose) {
     const skinColor = (performer.look.isBlack ? BLACK_LOOK : OTHER_LOOK).skin;
     const neck = add(pose.hip, [pose.sway, TORSO, pose.lean]);
@@ -1142,17 +1171,21 @@
     group.line([pose.hip, neck, add(neck, [0, 0.08, pose.nod * 0.3])], LIMB_WIDTH, skinColor, COLOR_OUTLINE, 0);
     // The face sits forward and low on the head, so that hair shows around it from any camera.
     const faceCenter = add(headCenter, [0, -0.015, 0.05]);
-    drawHair(group, performer.look, headCenter, pose.sway);
-    group.ball(faceCenter, HEAD_RADIUS, skinColor, COLOR_OUTLINE, 0);
-    drawFacialHair(group, performer.look, faceCenter);
+    const head = group.createPart();
+    drawHair(head, performer.look, headCenter, pose.sway);
+    head.ball(faceCenter, HEAD_RADIUS, skinColor, COLOR_OUTLINE, 0);
+    drawFacialHair(head, performer.look, faceCenter);
+    const armItems = [];
     [-1, 1].forEach(function (side, sideIndex) {
       const shoulder = add(neck, [side * SHOULDER_HALF_WIDTH, -0.05, 0]);
       const arm = bendLimb(shoulder, pose.hands[sideIndex], UPPER_ARM, FOREARM, [side * 0.7, -0.6, -0.5]);
-      armGroup.line([add(neck, [0, -0.02, 0]), shoulder, arm.joint, arm.end], LIMB_WIDTH, skinColor, COLOR_OUTLINE, pose.armBias);
+      armItems.push(armGroup.line([add(neck, [0, -0.02, 0]), shoulder, arm.joint, arm.end], LIMB_WIDTH, skinColor, COLOR_OUTLINE, pose.armBias));
       const leg = bendLimb(pose.hip, pose.feet[sideIndex], THIGH, SHIN, [side * 0.25, 0.3, 1]);
       group.line([pose.hip, leg.joint, leg.end, add(leg.end, [side * 0.03, -0.02, TOE_LENGTH])], LIMB_WIDTH, skinColor, COLOR_OUTLINE, 0);
     });
-    return { face: faceCenter, neck: neck };
+    // The arms of a stack are drawn with the stack, so the head goes in front of the whole stack.
+    head.placeInFrontOf(armGroup === group ? armItems : [armGroup.sortItem]);
+    return { face: faceCenter, neck: neck, head: head };
   }
 
   function bodyPose(performer, clock, hipY, hipZ) {
@@ -1568,7 +1601,7 @@
     group.ball(microphone, 0.045, performer.color, COLOR_OUTLINE, 0);
     pose.hands = [[-0.03, 1.4, 0.32], [0.04, 1.28 + 0.1 * pose.energy * (1 - pose.onBeat), 0.34]];
     const joints = drawFigure(group, group, performer, pose);
-    group.ball(add(joints.face, [0, -0.07, HEAD_RADIUS]), isSounding ? 0.04 : 0.014, COLOR_OUTLINE, null, 0);
+    joints.head.ball(add(joints.face, [0, -0.07, HEAD_RADIUS]), isSounding ? 0.04 : 0.014, COLOR_OUTLINE, null, 0);
   }
 
   const PERFORMER_DRAWERS = {
