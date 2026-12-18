@@ -342,6 +342,8 @@ Whitespace separates tokens. `|` is a barline, and the parser reports an error w
 | `D4/E4` | Grace note D4 before the main note E4 |
 | `.` | Rest of one step |
 | `.4` | Rest of 4 steps |
+| `pp`, `p`, `mp`, `mf`, `f`, `ff` | Loudness mark: the loudness of the notes after it |
+| `<`, `>` | Hairpin: the notes grow louder, or softer, until the next loudness mark |
 
 Hits and one-step rests can stand together without spaces, such as `x..gX...`.
 
@@ -356,8 +358,29 @@ These marks follow a hit, note, or chord. The duration comes first, and the othe
 | `&9` | Starts 9 milliseconds late. After a grace note, the main note starts 9 milliseconds after the grace note (default 22). |
 | `%6` | Vibrato with a peak depth of 6 cents, for the electric guitar (`%0` holds the note steady) |
 | `=-.4` | Pan position from -1 (left) to 1 (right) |
+| `!` | Staccato: the note sounds for half of its length. The sheet music shows the written length and a dot at the note head. |
+| `+` | Muted: the electric guitar damps the string with the palm, as deep as the `muteDepth` of the line. The sheet music shows `+` above the note. `check-songs.js` and the Lab page report an error for `+` on another instrument. |
 
 A note must start on a step, so the lengths between two notes must add up to whole steps. Use `&` for a note that starts late.
+
+A loudness mark or a hairpin stands alone between two tokens, as it stands under the staff in a printed score:
+
+```javascript
+{ inst: 'piano', vel: 0.3, play: 'p < C4:4 D4:4 E4:4 F4:4 | f G4:4 > F4:4 E4:4 D4:4 | p C4:16' }
+```
+
+| Loudness mark | Velocity |
+| --- | --- |
+| `pp` | `vel * 0.3` |
+| `p` | `vel * 0.47` |
+| `mp` | `vel * 0.73` |
+| `mf` | `vel` |
+| `f` | `vel * 1.3` |
+| `ff` | `vel * 1.65` |
+
+A line with loudness marks starts at `mf`, so its `vel` is the velocity at `mf`, and every repeat of the line starts at `mf` again. A loudness mark multiplies every velocity of the line, also a velocity from `@`. From a hairpin to the next loudness mark, the velocity changes by the same ratio in every step. The parser reports an error for a hairpin without a loudness mark after it, and for a hairpin that leads to a mark in the other direction, such as `<` before `p` in a line at `f`.
+
+The sheet music shows the loudness marks and the hairpins of such a line as written. For a line without loudness marks, the sheet music derives a loudness mark from each velocity.
 
 These fields of a line apply to all its notes. A mark on a note takes precedence:
 
@@ -375,6 +398,7 @@ These fields of a line apply to all its notes. A mark on a note takes precedence
 | `bendSec` | Seconds that a bend takes |
 | `graceDur`, `graceVelRatio` | Length in steps (default `0.45`) and relative velocity (default `0.72`) of a grace note |
 | `late`, `vibrato`, `pan` | The values of `&`, `%`, and `=` |
+| `muteDepth` | Palm muting of the notes marked `+`, from 0 (none) to 1 (full) (default `0.6`) |
 | `panTo` | Pan position at the end of each note |
 | `duck` | `{ bus, depth, release }`: each note lowers a bus, `pump` by default, to `depth` and lets it recover in `release` seconds |
 

@@ -827,7 +827,7 @@
       });
     }
 
-    function triggerSingleNote(patch, midiNote, bendToMidi, bendSeconds, startTime, durationSeconds, gainLevel, panOverride, panToOverride, vibratoCents) {
+    function triggerSingleNote(patch, midiNote, bendToMidi, bendSeconds, startTime, durationSeconds, gainLevel, panOverride, panToOverride, vibratoCents, muteOverride) {
       const sourceSpec = patch.source;
       const envSpec = patch.env || {};
       const safeDur = Math.max(0.04, durationSeconds);
@@ -845,7 +845,7 @@
           style: sourceSpec.style,
           quality: sourceSpec.quality,
           pickupPos: sourceSpec.pickupPos,
-          mute: sourceSpec.mute,
+          mute: muteOverride !== undefined ? muteOverride : sourceSpec.mute,
           bendTo: bendToMidi, bendSec: bendSeconds,
           vibratoCents,
         };
@@ -1184,7 +1184,7 @@
       if (event.grace !== undefined) {
         const graceDur = event.graceDur !== undefined ? stepSeconds * event.graceDur : stepSeconds * 0.45;
         const graceGain = baseGain * (event.graceVelRatio !== undefined ? event.graceVelRatio : 0.78);
-        triggerSingleNote(patch, event.grace + shift, null, 0, startTime, graceDur, graceGain, event.pan, event.panTo);
+        triggerSingleNote(patch, event.grace + shift, null, 0, startTime, graceDur, graceGain, event.pan, event.panTo, undefined, event.mute);
       }
 
       const mainStart = startTime + (event.graceOffset || 0);
@@ -1194,7 +1194,7 @@
         for (let noteIndex = 0; noteIndex < noteCount; noteIndex++) {
           const orderIndex = strumSeconds >= 0 ? noteIndex : noteCount - 1 - noteIndex;
           const noteStart = mainStart + orderIndex * Math.abs(strumSeconds);
-          triggerSingleNote(patch, event.notes[noteIndex] + shift, null, 0, noteStart, durationSeconds, baseGain, event.pan, event.panTo);
+          triggerSingleNote(patch, event.notes[noteIndex] + shift, null, 0, noteStart, durationSeconds, baseGain, event.pan, event.panTo, undefined, event.mute);
         }
       } else {
         triggerSingleNote(
@@ -1207,7 +1207,8 @@
           baseGain,
           event.pan,
           event.panTo,
-          event.vibratoCents
+          event.vibratoCents,
+          event.mute
         );
       }
 
@@ -1310,7 +1311,7 @@
   const LINE_FIELDS = new Set([
     'inst', 'play', 'note', 'vel', 'accentVel', 'softVel', 'ghostVel', 'level',
     'dur', 'durSec', 'accentDurSec', 'softDurSec', 'ghostDurSec', 'gate',
-    'strum', 'bendSec', 'graceDur', 'graceVelRatio', 'late', 'vibrato', 'pan', 'panTo', 'duck',
+    'strum', 'bendSec', 'graceDur', 'graceVelRatio', 'late', 'vibrato', 'pan', 'panTo', 'duck', 'muteDepth',
   ]);
   const HIT_KINDS = {
     X: { velField: 'accentVel', velRatio: 1.25, durField: 'accentDurSec' },
@@ -1323,7 +1324,15 @@
   const DEFAULT_GRACE_DUR_STEPS = 0.45;
   const DEFAULT_GRACE_VEL_RATIO = 0.72;
   const MARK_FIELDS = { '@': 'vel', '&': 'late', '%': 'vibrato', '=': 'pan' };
-  const NOTE_TOKEN = /^([^:@&%=]+)(?::(\d*\.?\d+)(?:\+(\d*\.?\d+))?)?((?:[@&%=]-?\d*\.?\d+)*)$/;
+  // The body is matched lazily, because "+" also writes cents in a pitch (D5+25c) and the muted mark (D5+).
+  const NOTE_TOKEN = /^([^:@&%=!]+?)(?::(\d*\.?\d+)(?:\+(\d*\.?\d+))?)?((?:[@&%=]-?\d*\.?\d+|[!+])*)$/;
+  const NOTE_MARK = /[@&%=]-?\d*\.?\d+|[!+]/g;
+  // Velocity of each loudness mark relative to mf. The ratios follow the velocity bands of velocityToDynamic, so
+  // that a written mark and a mark that the sheet music derives from a velocity stand for the same loudness.
+  const DYNAMIC_GAINS = { pp: 0.3, p: 0.47, mp: 0.73, mf: 1, f: 1.3, ff: 1.65 };
+  const STARTING_DYNAMIC = 'mf';
+  const STACCATO_LENGTH_RATIO = 0.5;
+  const DEFAULT_MUTE_DEPTH = 0.6;
 
   // Reads one line: the notes that one instrument plays, written in the song language of
   // song-format.md. A hit is a note without a pitch, so drums and melodies share the grammar.
@@ -1338,7 +1347,12 @@
     }
     const gate = line.gate !== undefined ? line.gate : 1;
     const level = line.level !== undefined ? line.level : 1;
+    const muteDepth = line.muteDepth !== undefined ? line.muteDepth : DEFAULT_MUTE_DEPTH;
+    if (!(muteDepth >= 0 && muteDepth <= 1)) {
+      throw new Error('muteDepth must be a number from 0 to 1 in pattern "' + patName + '"');
+    }
     const events = [];
+    const loudnessMarks = [];
     let stepCursor = 0;
 
     function fail(problem, token) {
@@ -1351,10 +1365,10 @@
       const body = match[1];
       const hitKind = HIT_KINDS[body];
       const marks = {};
-      for (const markText of match[4].match(/[@&%=][^@&%=]+/g) || []) {
-        const field = MARK_FIELDS[markText.charAt(0)];
+      for (const markText of match[4].match(NOTE_MARK) || []) {
+        const field = MARK_FIELDS[markText.charAt(0)] || markText;
         if (marks[field] !== undefined) fail('Repeated mark', token);
-        marks[field] = Number(markText.slice(1));
+        marks[field] = MARK_FIELDS[markText.charAt(0)] ? Number(markText.slice(1)) : true;
       }
       const valueOf = function (field) { return marks[field] !== undefined ? marks[field] : line[field]; };
 
@@ -1385,6 +1399,14 @@
         else if (line.dur !== undefined) evt.dur = line.dur * gate;
         else if (!hitKind) evt.dur = gate;
       }
+      if (marks['!']) {
+        // The sheet music draws the written length with a staccato dot, so the event keeps the mark.
+        evt.staccato = true;
+        if (evt.dur !== undefined) evt.dur *= STACCATO_LENGTH_RATIO;
+        else if (evt.durSec !== undefined) evt.durSec *= STACCATO_LENGTH_RATIO;
+        else fail('The line needs dur or durSec for', token);
+      }
+      if (marks['+']) evt.mute = muteDepth;
 
       const bend = /^([^>]+)>([^~>]+)(?:~(\d*\.?\d+))?$/.exec(body);
       const grace = /^([^/]+)\/([^/]+)$/.exec(body);
@@ -1432,6 +1454,10 @@
           if (stepText === '.') stepCursor += 1;
           else addNote(stepText);
         }
+      } else if (DYNAMIC_GAINS[token] !== undefined) {
+        loudnessMarks.push({ at: stepCursor, label: token });
+      } else if (token === '<' || token === '>') {
+        loudnessMarks.push({ at: stepCursor, rising: token === '<' });
       } else if (token.charAt(0) === '.') {
         const restSteps = Number(token.slice(1));
         if (!(restSteps > 0)) fail('Invalid rest token', token);
@@ -1440,7 +1466,66 @@
         addNote(token);
       }
     }
-    return { bars: Math.max(1, Math.ceil(stepCursor / STEPS_PER_BAR)), events: events };
+    return {
+      bars: Math.max(1, Math.ceil(stepCursor / STEPS_PER_BAR)),
+      events: events,
+      hairpins: applyLoudnessMarks(patName, line.inst, loudnessMarks, events),
+    };
+  }
+
+  // Scales the velocity of each note of a line by its loudness marks, and returns the hairpins of the line for the
+  // sheet music. A line with loudness marks starts at STARTING_DYNAMIC, and a hairpin runs to the next loudness mark.
+  function applyLoudnessMarks(patName, instName, loudnessMarks, events) {
+    if (loudnessMarks.length === 0) {
+      return [];
+    }
+    const levels = [{ at: 0, label: STARTING_DYNAMIC }];
+    const hairpins = [];
+    let openHairpin = null;
+    for (const mark of loudnessMarks) {
+      if (mark.label === undefined) {
+        if (openHairpin) {
+          throw new Error('A hairpin follows a hairpin without a loudness mark between them in pattern "' + patName + '"');
+        }
+        openHairpin = mark;
+        continue;
+      }
+      const fromLabel = levels[levels.length - 1].label;
+      if (openHairpin) {
+        const grows = DYNAMIC_GAINS[mark.label] > DYNAMIC_GAINS[fromLabel];
+        if (mark.label === fromLabel || grows !== openHairpin.rising) {
+          throw new Error('The hairpin "' + (openHairpin.rising ? '<' : '>') + '" leads from ' + fromLabel + ' to '
+            + mark.label + ' in pattern "' + patName + '"');
+        }
+        if (!(mark.at > openHairpin.at)) {
+          throw new Error('A hairpin has no length before ' + mark.label + ' in pattern "' + patName + '"');
+        }
+        hairpins.push({ inst: instName, from: openHairpin.at, to: mark.at, rising: openHairpin.rising, fromLabel: fromLabel, toLabel: mark.label });
+        openHairpin = null;
+      }
+      levels.push({ at: mark.at, label: mark.label });
+    }
+    if (openHairpin) {
+      throw new Error('A hairpin needs a loudness mark after it in pattern "' + patName + '"');
+    }
+    for (const evt of events) {
+      if (evt.vel === undefined) {
+        throw new Error('The line needs vel for its loudness marks in pattern "' + patName + '"');
+      }
+      const hairpin = hairpins.find(function (candidate) { return evt.at >= candidate.from && evt.at < candidate.to; });
+      if (hairpin) {
+        const fromGain = DYNAMIC_GAINS[hairpin.fromLabel];
+        const progress = (evt.at - hairpin.from) / (hairpin.to - hairpin.from);
+        evt.dynamicGain = fromGain * Math.pow(DYNAMIC_GAINS[hairpin.toLabel] / fromGain, progress);
+        // The sheet music shows the loudness at the start of a hairpin, and no mark on the notes inside it.
+        evt.dynamic = progress === 0 ? hairpin.fromLabel : '';
+      } else {
+        evt.dynamic = levels.filter(function (candidate) { return candidate.at <= evt.at; }).pop().label;
+        evt.dynamicGain = DYNAMIC_GAINS[evt.dynamic];
+      }
+      evt.vel *= evt.dynamicGain;
+    }
+    return hairpins;
   }
 
   function expandPatternDef(patName, patDef, instruments) {
@@ -1453,18 +1538,23 @@
       });
       const bars = Math.max.apply(null, lines.map(function (line) { return line.bars; }));
       const events = [];
+      const hairpins = [];
       for (const line of lines) {
         // A line repeats until the longest line of its pattern ends, as a pattern does in a section.
         if (bars % line.bars !== 0) {
           throw new Error('Pattern "' + patName + '" has ' + bars + ' bars, but one of its lines has ' + line.bars + '.');
         }
         for (let startBar = 0; startBar < bars; startBar += line.bars) {
+          const startStep = startBar * STEPS_PER_BAR;
           for (const evt of line.events) {
-            events.push(Object.assign({}, evt, { at: evt.at + startBar * STEPS_PER_BAR }));
+            events.push(Object.assign({}, evt, { at: evt.at + startStep }));
+          }
+          for (const hairpin of line.hairpins) {
+            hairpins.push(Object.assign({}, hairpin, { from: hairpin.from + startStep, to: hairpin.to + startStep }));
           }
         }
       }
-      return { bars: bars, events: events };
+      return { bars: bars, events: events, hairpins: hairpins };
     }
     if (Array.isArray(patDef.events)) {
       // Event objects exist for sound effects, whose timing comes from a calculation, not from a score.
@@ -1473,7 +1563,7 @@
           throw new Error('Pattern "' + patName + '" uses events for ' + evt.inst + ', which is not a sound effect. Write its notes in play.');
         }
       }
-      return { bars: patDef.bars, events: patDef.events };
+      return { bars: patDef.bars, events: patDef.events, hairpins: [] };
     }
     throw new Error('Pattern "' + patName + '" must define play, tracks, or events.');
   }
@@ -1508,6 +1598,16 @@
       totalBars += score.sections[secIndex].bars;
     }
 
+    // A page that does not load dsp-worklet.js as a script has no model table, so only check-songs.js and pages
+    // that load it can tell whether an instrument can play a muted note.
+    const palmMuteModelsKnown = rootScope.DSP_WORKLET_MODELS !== undefined;
+    function canPalmMute(instrument) {
+      const model = instrument && instrument.source
+        ? rootScope.DSP_WORKLET_MODELS[WORKLET_PROCESSOR_BY_TYPE[instrument.source.type]]
+        : undefined;
+      return Boolean(model && model.hasPalmMute);
+    }
+
     // Index each pattern's events by step for O(1) lookup during scheduling.
     const indexedPatterns = Object.create(null);
     const patternNames = Object.keys(score.patterns);
@@ -1523,8 +1623,12 @@
           byStep[stepKey] = [];
         }
         byStep[stepKey].push(evt);
+        if (evt.mute !== undefined && palmMuteModelsKnown && !canPalmMute(songDef.instruments[evt.inst])) {
+          throw new Error('Pattern "' + patName + '" marks a note of ' + evt.inst
+            + ' with "+", but only the electric guitar can play a muted note.');
+        }
       }
-      indexedPatterns[patName] = { totalSteps: totalPatternSteps, byStep: byStep };
+      indexedPatterns[patName] = { totalSteps: totalPatternSteps, byStep: byStep, hairpins: expanded.hairpins };
     }
 
     return {
@@ -2793,8 +2897,40 @@
         startTime: formatSheetTime(barIndex * secondsPerBar),
         sectionLabel: secCtx.barInSection === 0 ? secCtx.sectionLabel : '',
         byInstrument: Object.create(null),
+        hairpinsByInstrument: Object.create(null),
       };
       const tracks = secCtx.section.tracks;
+      for (const trackSpec of tracks) {
+        const isWindowed = typeof trackSpec === 'object' && trackSpec !== null;
+        if (isWindowed && ((trackSpec.fromBar !== undefined && secCtx.barInSection < trackSpec.fromBar)
+          || (trackSpec.toBar !== undefined && secCtx.barInSection >= trackSpec.toBar))) {
+          continue;
+        }
+        const patData = compiled.indexedPatterns[isWindowed ? trackSpec.pattern : trackSpec];
+        if (!patData) {
+          continue;
+        }
+        const barStartStep = (secCtx.barInSection * STEPS_PER_BAR) % patData.totalSteps;
+        const barEndStep = barStartStep + STEPS_PER_BAR;
+        for (const hairpin of patData.hairpins) {
+          if (hairpin.from >= barEndStep || hairpin.to <= barStartStep) {
+            continue;
+          }
+          const fromStep = Math.max(hairpin.from, barStartStep);
+          const toStep = Math.min(hairpin.to, barEndStep);
+          const lengthSteps = hairpin.to - hairpin.from;
+          if (!barRecord.hairpinsByInstrument[hairpin.inst]) {
+            barRecord.hairpinsByInstrument[hairpin.inst] = [];
+          }
+          barRecord.hairpinsByInstrument[hairpin.inst].push({
+            fromStep: fromStep - barStartStep,
+            toStep: toStep - barStartStep,
+            fromShare: (fromStep - hairpin.from) / lengthSteps,
+            toShare: (toStep - hairpin.from) / lengthSteps,
+            rising: hairpin.rising,
+          });
+        }
+      }
       for (let barStep = 0; barStep < STEPS_PER_BAR; barStep++) {
         const stepInSection = secCtx.barInSection * STEPS_PER_BAR + barStep;
         for (let trackIndex = 0; trackIndex < tracks.length; trackIndex++) {
@@ -2824,13 +2960,19 @@
             if (!barRecord.byInstrument[instName]) {
               barRecord.byInstrument[instName] = [];
             }
+            // The sheet music draws the written length of a staccato note, and compares velocities without the
+            // loudness marks, so that a loud passage is not drawn as a row of accents.
             const durSteps = evt.dur !== undefined ? evt.dur : 1;
             const sharedMeta = {
               step: barStep,
               dur: durSteps,
+              writtenDur: durSteps / (evt.staccato ? STACCATO_LENGTH_RATIO : 1),
               hasDur: evt.dur !== undefined,
               durSec: typeof evt.durSec === 'number' ? evt.durSec : null,
-              vel: typeof evt.vel === 'number' ? evt.vel : null,
+              vel: typeof evt.vel === 'number' ? evt.vel / (evt.dynamicGain !== undefined ? evt.dynamicGain : 1) : null,
+              dynamic: evt.dynamic !== undefined ? evt.dynamic : null,
+              staccato: evt.staccato === true,
+              muted: evt.mute !== undefined,
               bendTo: typeof evt.bendTo === 'number' ? evt.bendTo : null,
               bendSec: typeof evt.bendSec === 'number' ? evt.bendSec : null,
               grace: typeof evt.grace === 'number' ? evt.grace : null,
@@ -3003,6 +3145,9 @@
     const BASS_BOTTOM_DIATONIC = 18;
     const ACCENT_VEL_RATIO = 1.18;
     const GHOST_VEL_RATIO = 0.45;
+    const HAIRPIN_HALF_HEIGHT = 4.5;
+    const HAIRPIN_END_GAP = 8;
+    const HAIRPIN_MIN_WIDTH = 6;
     const svgs = [];
 
     function getPercHeadKind(instName) {
@@ -3053,6 +3198,37 @@
       );
     }
 
+    function stepX(barStartX, step) {
+      return barStartX + 14 + (step / STEPS_PER_BAR) * (BAR_WIDTH - 22);
+    }
+
+    // A note of a line with loudness marks shows the written mark, and a note inside a hairpin shows none.
+    function dynamicLabelOf(noteObj) {
+      if (noteObj.dynamic !== null) {
+        return noteObj.dynamic;
+      }
+      return noteObj.vel !== null ? velocityToDynamic(noteObj.vel) : '';
+    }
+
+    function drawHairpins(parts, hairpins, barStartX, centerY) {
+      for (const hairpin of hairpins) {
+        // The ends of a hairpin leave room for the loudness marks; a part that continues in the next bar does not.
+        let startX = stepX(barStartX, hairpin.fromStep) + (hairpin.fromShare === 0 ? HAIRPIN_END_GAP : 0);
+        let endX = stepX(barStartX, hairpin.toStep) - (hairpin.toShare === 1 ? HAIRPIN_END_GAP : 0);
+        if (endX - startX < HAIRPIN_MIN_WIDTH) {
+          startX = stepX(barStartX, hairpin.fromStep);
+          endX = stepX(barStartX, hairpin.toStep);
+        }
+        const startHalf = HAIRPIN_HALF_HEIGHT * (hairpin.rising ? hairpin.fromShare : 1 - hairpin.fromShare);
+        const endHalf = HAIRPIN_HALF_HEIGHT * (hairpin.rising ? hairpin.toShare : 1 - hairpin.toShare);
+        for (const side of [-1, 1]) {
+          parts.push('<line x1="' + startX.toFixed(1) + '" y1="' + (centerY + side * startHalf).toFixed(1)
+            + '" x2="' + endX.toFixed(1) + '" y2="' + (centerY + side * endHalf).toFixed(1)
+            + '" stroke="#222" stroke-width="0.9"/>');
+        }
+      }
+    }
+
     function renderBeatRests(parts, barEvents, barStartX, restY) {
       if (barEvents.length === 0) {
         drawWholeRest(parts, barStartX, restY - 4);
@@ -3064,7 +3240,7 @@
         let beatOccupied = false;
         for (let evtIdx = 0; evtIdx < barEvents.length; evtIdx++) {
           const evt = barEvents[evtIdx];
-          const evtEnd = evt.step + Math.max(1, evt.dur);
+          const evtEnd = evt.step + Math.max(1, evt.writtenDur);
           if (evt.step < beatEnd && evtEnd > beatStart) {
             beatOccupied = true;
             break;
@@ -3101,6 +3277,18 @@
 
       const chordBounds = Object.create(null);
       const renderedStepMeta = Object.create(null);
+      const stepBounds = Object.create(null);
+      for (const noteObj of uniqueNotes) {
+        const headY = staffBottomY - (midiToDiatonic(noteObj.midi).diatonicStep - bottomDiatonic) * HALF_GAP;
+        // Two lines of one instrument can start notes on the same step, and only one of them may carry the marks.
+        const bounds = stepBounds[noteObj.step]
+          || (stepBounds[noteObj.step] = { topY: headY, bottomY: headY, staccato: false, muted: false, dynamic: null });
+        bounds.topY = Math.min(bounds.topY, headY);
+        bounds.bottomY = Math.max(bounds.bottomY, headY);
+        bounds.staccato = bounds.staccato || noteObj.staccato;
+        bounds.muted = bounds.muted || noteObj.muted;
+        if (bounds.dynamic === null) bounds.dynamic = noteObj.dynamic;
+      }
 
       for (let idx = 0; idx < uniqueNotes.length; idx++) {
         const noteObj = uniqueNotes[idx];
@@ -3108,11 +3296,11 @@
         const info = midiToDiatonic(noteObj.midi);
         const stepsAboveBottom = info.diatonicStep - bottomDiatonic;
         const posY = staffBottomY - stepsAboveBottom * HALF_GAP;
-        const isHollow = noteObj.dur >= 7;
-        const isWhole = noteObj.dur >= 14;
-        const isEighth = noteObj.dur <= 2.5;
-        const isSixteenth = noteObj.dur <= 1.25;
-        const isDotted = isDottedDuration(noteObj.dur);
+        const isHollow = noteObj.writtenDur >= 7;
+        const isWhole = noteObj.writtenDur >= 14;
+        const isEighth = noteObj.writtenDur <= 2.5;
+        const isSixteenth = noteObj.writtenDur <= 1.25;
+        const isDotted = isDottedDuration(noteObj.writtenDur);
         const isAccent = baseVel !== null && noteObj.vel !== null && noteObj.vel >= baseVel * ACCENT_VEL_RATIO;
         const isGhost = baseVel !== null && noteObj.vel !== null && noteObj.vel <= baseVel * GHOST_VEL_RATIO;
 
@@ -3207,16 +3395,23 @@
             const vibY = staffTop - 7;
             parts.push('<path d="M ' + (posX - 4).toFixed(1) + ' ' + vibY.toFixed(1) + ' q 2 -2.2 4 0 t 4 0 t 4 0" fill="none" stroke="#333333" stroke-width="0.95"/>');
           }
+          const bounds = stepBounds[noteObj.step];
+          if (bounds.muted) {
+            parts.push('<text x="' + posX.toFixed(1) + '" y="' + (staffTop - 7).toFixed(1) + '" text-anchor="middle" font-size="11" font-weight="700" fill="#111">+</text>');
+          }
           if (isAccent) {
-            parts.push('<text x="' + posX.toFixed(1) + '" y="' + (staffTop - 10).toFixed(1) + '" text-anchor="middle" font-size="10" font-weight="700" fill="#111">&gt;</text>');
+            parts.push('<text x="' + posX.toFixed(1) + '" y="' + (staffTop - (bounds.muted ? 17 : 10)).toFixed(1) + '" text-anchor="middle" font-size="10" font-weight="700" fill="#111">&gt;</text>');
+          }
+          if (bounds.staccato) {
+            // The dot stands on the side of the note heads that has no stem.
+            const dotY = bounds.bottomY > middleY ? bounds.bottomY + 6.5 : bounds.topY - 6.5;
+            parts.push('<circle cx="' + posX.toFixed(1) + '" cy="' + dotY.toFixed(1) + '" r="1.3" fill="#111111"/>');
           }
           drawEventPanCue(parts, noteObj, staticPan, posX, staffTop - 13);
-          if (noteObj.vel !== null) {
-            const dynLabel = velocityToDynamic(noteObj.vel);
-            if (dynLabel !== dynamicState.last) {
-              dynamicState.last = dynLabel;
-              parts.push('<text x="' + posX.toFixed(1) + '" y="' + (staffBottomY + 18).toFixed(1) + '" text-anchor="middle" font-family="Georgia, serif" font-style="italic" font-weight="700" font-size="10" fill="#222">' + dynLabel + '</text>');
-            }
+          const dynLabel = bounds.dynamic !== null ? bounds.dynamic : dynamicLabelOf(noteObj);
+          if (dynLabel !== '' && dynLabel !== dynamicState.last) {
+            dynamicState.last = dynLabel;
+            parts.push('<text x="' + posX.toFixed(1) + '" y="' + (staffBottomY + 18).toFixed(1) + '" text-anchor="middle" font-family="Georgia, serif" font-style="italic" font-weight="700" font-size="10" fill="#222">' + dynLabel + '</text>');
           }
         }
       }
@@ -3352,6 +3547,7 @@
             parts.push('<line x1="' + barEndX + '" y1="' + spec.topY + '" x2="' + barEndX + '" y2="' + (spec.topY + 4 * LINE_GAP) + '" stroke="#222" stroke-width="0.9"/>');
             const barEvents = sysBars[barIdx].byInstrument[spec.instName] || [];
             renderPitchedNotes(parts, barEvents, spec.topY, spec.isTreble ? TREBLE_BOTTOM_DIATONIC : BASS_BOTTOM_DIATONIC, barStartX, patchSpec, baseVel, dynamicState);
+            drawHairpins(parts, sysBars[barIdx].hairpinsByInstrument[spec.instName] || [], barStartX, spec.topY + 4 * LINE_GAP + 14.5);
           }
         } else {
           const lineY = spec.topY + 12;
@@ -3366,6 +3562,7 @@
             parts.push('<line x1="' + barEndX + '" y1="' + (lineY - 6) + '" x2="' + barEndX + '" y2="' + (lineY + 6) + '" stroke="#222" stroke-width="0.9"/>');
             const barEvents = sysBars[barIdx].byInstrument[spec.instName] || [];
             renderBeatRests(parts, barEvents, barStartX, lineY);
+            drawHairpins(parts, sysBars[barIdx].hairpinsByInstrument[spec.instName] || [], barStartX, lineY + 11.5);
             const seenStep = Object.create(null);
             for (let evtIdx = 0; evtIdx < barEvents.length; evtIdx++) {
               const hitEvt = barEvents[evtIdx];
@@ -3395,13 +3592,14 @@
               if (isAccent) {
                 parts.push('<text x="' + hitX.toFixed(1) + '" y="' + (lineY - 14).toFixed(1) + '" text-anchor="middle" font-size="9.5" font-weight="700" fill="#111">&gt;</text>');
               }
+              if (hitEvt.staccato) {
+                parts.push('<circle cx="' + hitX.toFixed(1) + '" cy="' + (lineY + 6).toFixed(1) + '" r="1.2" fill="#111111"/>');
+              }
               drawEventPanCue(parts, hitEvt, staticPan, hitX, lineY - 15);
-              if (hitEvt.vel !== null) {
-                const dynLabel = velocityToDynamic(hitEvt.vel);
-                if (dynLabel !== dynamicState.last) {
-                  dynamicState.last = dynLabel;
-                  parts.push('<text x="' + hitX.toFixed(1) + '" y="' + (lineY + 15).toFixed(1) + '" text-anchor="middle" font-family="Georgia, serif" font-style="italic" font-weight="700" font-size="9.5" fill="#222">' + dynLabel + '</text>');
-                }
+              const dynLabel = dynamicLabelOf(hitEvt);
+              if (dynLabel !== '' && dynLabel !== dynamicState.last) {
+                dynamicState.last = dynLabel;
+                parts.push('<text x="' + hitX.toFixed(1) + '" y="' + (lineY + 15).toFixed(1) + '" text-anchor="middle" font-family="Georgia, serif" font-style="italic" font-weight="700" font-size="9.5" fill="#222">' + dynLabel + '</text>');
               }
             }
           }
