@@ -63,7 +63,7 @@ The sound of an instrument (`source`, `layer`, `vib`, `trem`, `chain`, `env`) be
 | `chain` | array | Ordered filter and waveshaper stages applied after the source. |
 | `layer` | object | Optional transient or body layer summed with the main source. |
 | `parts` | array | Optional further sounds of the same hit (see [Parts and Room Echo](#parts-and-room-echo)). |
-| `isSoundEffect` | boolean | `true` for a sound that is not an instrument, such as `noise-riser`. It plays, but it has no performer and no staff in the sheet music. |
+| `isSoundEffect` | boolean | `true` for a sound that is not an instrument, such as `noise-riser`. It has no staff in the sheet music, and a synth player triggers it in the performance view. |
 | `vib` | object | Optional pitch vibrato LFO for `osc` and `periodic` sources: `{ rate, depthRatio, ramp, startDepth }`. |
 | `trem` | object | Optional amplitude tremolo LFO: `{ rate, depth, baseGain, wave, ramp }`. |
 | `bus` | string | Target bus: `dry`, `wet`, `delay`, or `pump` (default `wet`). |
@@ -76,6 +76,7 @@ The performance view gives each instrument to a stick figure by the instrument's
 A percussionist plays a triangle, bongo, wood block, or clave when the instrument's name contains `triang`, `bongo`, `block` or `wood`, or `clave`, and a conga otherwise (`percussionPieceFor`). All triangle sounds of one percussionist share one triangle.
 A keyboard player plays an instrument whose name contains `bell` or `chime` and whose source is `fm`, and a mallet player plays the other bells that have notes.
 An instrument named `agogo`, or named `bell` without notes, is played on an agogo, which a percussionist of its own holds and strikes. An agogo with notes, such as `agogo4`, has one bell for each pitch it plays, smaller for higher pitches. An agogo without notes has two bells: the low bell plays an instrument whose name contains `low`, such as `lowBell`, and the high bell plays the others.
+One synth player triggers every sound effect (`isSoundEffect`) of a song, whatever its name, on a panel with one pad and one knob for each sound effect. A pad lights while its sound plays, and a hand presses it. When events of one sound overlap or start less than 0.25 seconds apart, the pad stays lit and flashes at each event, and a hand turns the knob behind the pad (`choreographSynth`).
 
 ### Built-in Presets
 

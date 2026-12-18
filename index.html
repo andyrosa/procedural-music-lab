@@ -1714,7 +1714,13 @@
           const silence = document.createElement('p');
           silence.className = 'performance-score-silence';
           const barNumbers = barIndexes.map(function (barIndex) { return barIndex + 1; }).join(' and ');
-          silence.textContent = (camera && camera.instrumentNames ? camera.label : 'The band') + ' plays no notes in ' + (barIndexes.length > 1 ? 'bars ' : 'bar ') + barNumbers + '.';
+          const playsOnlySoundEffects = performanceSong.instruments.every(function (instrument) {
+            return instrument.isSoundEffect || !instrumentNames.includes(instrument.name);
+          });
+          const silenceReason = playsOnlySoundEffects
+            ? ' plays sound effects, which have no sheet music.'
+            : ' plays no notes in ' + (barIndexes.length > 1 ? 'bars ' : 'bar ') + barNumbers + '.';
+          silence.textContent = (camera && camera.instrumentNames ? camera.label : 'The band') + silenceReason;
           performanceScore.insertBefore(silence, performanceScore.firstChild);
         }
       }

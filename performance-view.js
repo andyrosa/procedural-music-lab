@@ -104,14 +104,15 @@
     bass: { label: 'Bass', width: 1.6, spotRadius: 0.75, sharedLimit: Infinity, closeUp: [0.3, 0.15, 1], box: [0.7, 1.8, -0.2, 0.3] },
     guitar: { label: 'Guitar', width: 1.5, spotRadius: 0.7, sharedLimit: 1, closeUp: [0.3, 0.15, 1], box: [0.6, 1.8, -0.2, 0.3] },
     keys: { label: 'Keys', width: 1.7, spotRadius: 0.8, sharedLimit: 2, closeUp: [-0.8, 0.9, 0.7], box: [0.7, 1.8, -0.2, 0.7] },
+    synth: { label: 'Synth', width: 1.7, spotRadius: 0.8, sharedLimit: Infinity, closeUp: [-0.8, 0.9, 0.7], box: [0.7, 1.8, -0.2, 0.7] },
     piano: { label: 'Piano', width: 2.7, spotRadius: 1.2, sharedLimit: 2, closeUp: [-1, 1, -0.3], box: [0.75, 1.75, -0.4, 1.95] },
     mallet: { label: 'Mallets', width: 1.9, spotRadius: 0.9, sharedLimit: 1, closeUp: [-0.5, 0.8, 1], box: [0.8, 1.8, -0.2, 0.8] },
     horn: { label: 'Horn', width: 1.3, spotRadius: 0.6, sharedLimit: 1, closeUp: [0.8, 0.12, 0.8], box: [0.45, 1.85, -0.2, 0.7] },
     vocal: { label: 'Vocal', width: 1.3, spotRadius: 0.6, sharedLimit: 1, closeUp: [0.45, 0.1, 1], box: [0.4, 1.8, -0.2, 0.4] },
   };
-  const BACK_ROW_KINDS = ['keys', 'percussion', 'mallet', 'horn'];
+  const BACK_ROW_KINDS = ['keys', 'synth', 'percussion', 'mallet', 'horn'];
   const FRONT_ROW_MAX_WIDTH = 6.5;
-  // Opposite corners of what the cameras frame when no one is on stage, because a sound effect has no performers.
+  // Opposite corners of what the cameras frame when no one is on stage, because a song can have no instruments.
   const EMPTY_STAGE_CORNERS = [[-3, 0, -2], [3, 1.8, 1]];
 
   // The hi-hat stands on the audience's left because rock-drum-kit-smoke-test pans its kit left to right in
@@ -160,6 +161,26 @@
   };
   // A bell without notes is one of the two bells of a common agogo.
   const UNPITCHED_AGOGO_BELLS = ['high', 'low'];
+
+  // A synth player's panel has one pad for each sound effect, with a knob behind the pad.
+  // The surface matches a keyboard's, so that both stand on the same stand.
+  const SYNTH_PANEL = {
+    surfaceY: 0.95,
+    nearZ: 0.34,
+    farZ: 0.54,
+    padZ: 0.4,
+    knobZ: 0.56,
+    panelFarZ: 0.62,
+    maxPadSpacing: 0.2,
+    maxPadsWidth: 1.12,
+    minHalfWidth: 0.3,
+    knobHeight: 0.035,
+  };
+  // Events of one sound that start closer together than this are faster than a hand can press a pad.
+  const SYNTH_FASTEST_PRESS_SECONDS = 0.25;
+  const SYNTH_KNOB_HALF_TURN = 0.75 * Math.PI;
+  // Sorts a knob over the panel that it stands on from every camera, and under the arm that turns it.
+  const SYNTH_KNOB_BIAS = 0.25;
   const AGOGO_STYLE = 'agogo';
   const AGOGO_PITCHED_STYLE = 'agogoPitched';
 
@@ -244,6 +265,8 @@
   }
 
   function classifyInstrument(instrument) {
+    // A sound effect is not an instrument, whatever its name says, so a synth player triggers it.
+    if (instrument.isSoundEffect) { return 'synth'; }
     const name = instrument.name.toLowerCase();
     const sourceType = instrument.sourceType;
     const hasPitches = isPitched(instrument);
@@ -587,6 +610,45 @@
     performer.hands = assignHands(hits, stepSeconds);
   }
 
+  // Each pad lights from the start of a span to its end. A span is one event, or events that overlap or follow
+  // each other faster than a hand can press. For a single press the hand holds the pad; for a fast run it turns the knob.
+  function choreographSynth(performer, notes, stepSeconds) {
+    const fastestPressSteps = SYNTH_FASTEST_PRESS_SECONDS / stepSeconds;
+    const padCount = performer.instruments.length;
+    const spacing = Math.min(SYNTH_PANEL.maxPadSpacing, SYNTH_PANEL.maxPadsWidth / padCount);
+    const hits = [];
+    performer.pads = performer.instruments.map(function (instrument, padIndex) {
+      const pad = { x: (padIndex - (padCount - 1) / 2) * spacing, halfSize: spacing * 0.36, events: [], spans: [] };
+      notes.filter(function (note) { return note.instrument === instrument.name; }).forEach(function (note) {
+        const until = note.step + note.durationSteps;
+        const lastSpan = pad.spans[pad.spans.length - 1];
+        const stepsSinceLastStart = lastSpan ? note.step - lastSpan.lastStartStep : Infinity;
+        pad.events.push({ step: note.step, until: until });
+        if (lastSpan && (note.step < lastSpan.until || stepsSinceLastStart < fastestPressSteps)) {
+          lastSpan.until = Math.max(lastSpan.until, until);
+          lastSpan.isFastRun = lastSpan.isFastRun || (stepsSinceLastStart > 0 && stepsSinceLastStart < fastestPressSteps);
+          lastSpan.lastStartStep = note.step;
+        } else {
+          pad.spans.push({ step: note.step, until: until, lastStartStep: note.step, isFastRun: false });
+        }
+      });
+      pad.spans.forEach(function (span) {
+        const target = span.isFastRun
+          ? [pad.x, SYNTH_PANEL.surfaceY + SYNTH_PANEL.knobHeight + 0.01, SYNTH_PANEL.knobZ]
+          : [pad.x, SYNTH_PANEL.surfaceY + 0.02, SYNTH_PANEL.padZ];
+        hits.push(makeHit(span, target, { until: span.until }));
+      });
+      return pad;
+    });
+    performer.keyboard = {
+      halfWidth: Math.max(SYNTH_PANEL.minHalfWidth, padCount * spacing / 2 + 0.04),
+      surfaceY: SYNTH_PANEL.surfaceY,
+      nearZ: SYNTH_PANEL.nearZ,
+      farZ: SYNTH_PANEL.farZ,
+    };
+    performer.hands = assignHands(hits, stepSeconds);
+  }
+
   function choreographDrums(performer, notes, stepSeconds) {
     const handHits = [];
     performer.kickHits = [];
@@ -724,6 +786,7 @@
     drums: choreographDrums,
     percussion: choreographPercussion,
     keys: choreographKeyboard,
+    synth: choreographSynth,
     piano: choreographKeyboard,
     mallet: choreographKeyboard,
     bass: choreographStrings,
@@ -1251,6 +1314,10 @@
     drawFigure(group, group, performer, pose);
   }
 
+  function flatQuad(centerX, halfWidth, nearZ, farZ, y) {
+    return [[centerX - halfWidth, y, farZ], [centerX - halfWidth, y, nearZ], [centerX + halfWidth, y, nearZ], [centerX + halfWidth, y, farZ]];
+  }
+
   function drawKeys(group, performer, clock) {
     const layout = performer.keyboard;
     const isMallet = performer.kind === 'mallet';
@@ -1262,9 +1329,6 @@
         soundingMidi.add(clamp(note.midi, layout.lowMidi, layout.highMidi));
       }
     });
-    function flatQuad(centerX, halfWidth, nearZ, farZ, y) {
-      return [[centerX - halfWidth, y, farZ], [centerX - halfWidth, y, nearZ], [centerX + halfWidth, y, nearZ], [centerX + halfWidth, y, farZ]];
-    }
     const pieces = [];
     if (!isMallet) {
       pieces.push({ points: flatQuad(0, layout.halfWidth, layout.nearZ, layout.farZ, layout.surfaceY), color: COLOR_WHITE_KEYS });
@@ -1289,6 +1353,33 @@
         });
       }
     }
+    group.mosaic(pieces, 0.1);
+  }
+
+  function drawSynthPanel(group, performer, clock) {
+    const layout = performer.keyboard;
+    const pieces = [{ points: flatQuad(0, layout.halfWidth, layout.nearZ, SYNTH_PANEL.panelFarZ, layout.surfaceY), color: COLOR_BLACK_KEY }];
+    const knobRadius = Math.min(0.028, performer.pads[0].halfSize * 0.8);
+    performer.pads.forEach(function (pad) {
+      const near = clock.started && pad.spans.length > 0 ? findNeighbors(pad.spans, clock) : null;
+      const litSpan = near && near.sinceRelease < 0 ? near.previous : null;
+      pieces.push({
+        points: flatQuad(pad.x, pad.halfSize, SYNTH_PANEL.padZ - pad.halfSize, SYNTH_PANEL.padZ + pad.halfSize, layout.surfaceY + 0.005),
+        color: litSpan ? mixColor(performer.color, COLOR_HIT_FLASH, flashLevel(pad.events, clock)) : COLOR_DARK_PART,
+      });
+      // The knob turns from its low stop to its high stop over a fast run, and waits at its low stop otherwise.
+      const turnedRatio = litSpan && litSpan.isFastRun
+        ? clamp(near.sinceHit / clock.stepSeconds / (litSpan.until - litSpan.step), 0, 1)
+        : 0;
+      const pointerAngle = SYNTH_KNOB_HALF_TURN * (2 * turnedRatio - 1);
+      const knobTop = [pad.x, layout.surfaceY + SYNTH_PANEL.knobHeight, SYNTH_PANEL.knobZ];
+      const knobRim = circlePoints(knobTop, knobRadius, [0, 1, 0], 16);
+      group.prism(knobRim, knobRim.map(function (point) { return [point[0], layout.surfaceY, point[2]]; }), COLOR_METAL, COLOR_METAL, SYNTH_KNOB_BIAS);
+      group.line(
+        [add(knobTop, [0, 0.002, 0]), add(knobTop, [-Math.sin(pointerAngle) * knobRadius, 0.002, Math.cos(pointerAngle) * knobRadius])],
+        0.008, COLOR_OUTLINE, null, SYNTH_KNOB_BIAS + 0.02
+      );
+    });
     group.mosaic(pieces, 0.1);
   }
 
@@ -1338,7 +1429,11 @@
     } else {
       drawKeyboardStand(group, performer);
     }
-    drawKeys(group, performer, clock);
+    if (performer.kind === 'synth') {
+      drawSynthPanel(group, performer, clock);
+    } else {
+      drawKeys(group, performer, clock);
+    }
 
     const pose = bodyPose(performer, clock, isPiano ? SEATED_HIP_Y : STANDING_HIP_Y, isPiano ? -0.12 : 0);
     if (isPiano) {
@@ -1480,6 +1575,7 @@
     drums: drawDrummer,
     percussion: drawPercussionist,
     keys: drawKeyboardPlayer,
+    synth: drawKeyboardPlayer,
     piano: drawKeyboardPlayer,
     mallet: drawKeyboardPlayer,
     bass: drawStringPlayer,
@@ -1601,8 +1697,7 @@
 
     function setSong(performance, mutedInstruments) {
       totalSteps = performance.totalSteps;
-      const playedInstruments = performance.instruments.filter(function (instrument) { return !instrument.isSoundEffect; });
-      performers = assignPerformers(playedInstruments.map(function (instrument) {
+      performers = assignPerformers(performance.instruments.map(function (instrument) {
         return Object.assign({ muted: mutedInstruments.includes(instrument.name) }, instrument);
       }), performance.songId);
       layoutStage(performers);
