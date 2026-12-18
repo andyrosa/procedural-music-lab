@@ -1138,7 +1138,8 @@
         <h1 id="appTitle">Procedural Music Lab</h1>
         <div class="topbar-transport">
           <button type="button" id="transportPrimaryBtn" class="primary">Play All</button>
-          <button type="button" id="transportSecondaryBtn" class="is-hidden">Next</button>
+          <button type="button" id="transportNextBtn" class="is-hidden">Next</button>
+          <button type="button" id="transportPlayAllBtn" class="is-hidden">Play All</button>
         </div>
         <div class="topbar-source">
           <label class="catalog-group" for="sourceInput">
@@ -1344,7 +1345,8 @@
       const diagMeterFill = document.getElementById('diagMeterFill');
       const diagPeak = document.getElementById('diagPeak');
       const transportPrimaryBtn = document.getElementById('transportPrimaryBtn');
-      const transportSecondaryBtn = document.getElementById('transportSecondaryBtn');
+      const transportNextBtn = document.getElementById('transportNextBtn');
+      const transportPlayAllBtn = document.getElementById('transportPlayAllBtn');
       const sourceInput = document.getElementById('sourceInput');
       const sourceLoadBtn = document.getElementById('sourceLoadBtn');
       const folderBrowseBtn = document.getElementById('folderBrowseBtn');
@@ -1499,7 +1501,8 @@
           setTextIfChanged(transportPrimaryBtn, 'Play All');
           transportPrimaryBtn.classList.add('primary');
           transportPrimaryBtn.classList.remove('stop-btn');
-          transportSecondaryBtn.classList.add('is-hidden');
+          transportNextBtn.classList.add('is-hidden');
+          transportPlayAllBtn.classList.add('is-hidden');
           seekControl.disabled = true;
           bpmControl.disabled = true;
           pitchControl.disabled = true;
@@ -1536,8 +1539,8 @@
         setTextIfChanged(transportPrimaryBtn, playerState.paused ? 'Resume' : 'Pause');
         transportPrimaryBtn.classList.toggle('primary', playerState.paused);
         transportPrimaryBtn.classList.toggle('stop-btn', !playerState.paused);
-        transportSecondaryBtn.classList.remove('is-hidden');
-        setTextIfChanged(transportSecondaryBtn, isPlayAll ? 'Next' : 'Play All');
+        transportNextBtn.classList.remove('is-hidden');
+        transportPlayAllBtn.classList.toggle('is-hidden', isPlayAll);
         seekControl.disabled = false;
         bpmControl.disabled = false;
         pitchControl.disabled = false;
@@ -2633,18 +2636,16 @@
         }
       });
 
-      transportSecondaryBtn.addEventListener('click', function () {
+      transportNextBtn.addEventListener('click', function () {
         clearError();
-        const currentState = player.getState();
-        if (!currentState.playing && !currentState.paused) {
-          return;
-        }
         pendingScrollToActiveRow = true;
-        if (currentState.playAllMode) {
-          player.next();
-        } else {
-          player.playAll();
-        }
+        player.next();
+      });
+
+      transportPlayAllBtn.addEventListener('click', function () {
+        clearError();
+        pendingScrollToActiveRow = true;
+        player.playAll();
       });
 
       volumeControl.addEventListener('input', function () {
