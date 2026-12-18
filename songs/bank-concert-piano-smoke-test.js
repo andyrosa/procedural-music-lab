@@ -6,7 +6,6 @@
     title: 'Bank Concert Piano Smoke Test',
     keyLabel: 'C major',
     description: 'AudioWorklet modal grand piano across high (C8-C7), center (C5-C4), and low (C2-C1) octaves',
-    metrics: { engineHash: 'faf9387f', songHash: 'c8168c69', integratedLufs: -21.8, maxMomentaryLufs: -17.3, bandPower: [[45, 58, 57], [46, 80, 60], [57, 100, 46], [69, 98, 38], [87, 86, 0], [85, 74, 0]] },
     reverbSend: 0.34,
     delaySend: 0.0,
     instruments: {

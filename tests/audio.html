@@ -32,9 +32,11 @@ async function render(patch, token, bars = 1) {
       sections: [{ name: 'test', bars, tracks: ['phrase'] }],
     },
   });
-  const { integratedLufs, bandPower } = await AudioEngine.measureSongLevels(0);
-  if (!Number.isFinite(integratedLufs) || !bandPower.flat().every(Number.isFinite)) throw Error('Non-finite output');
-  return integratedLufs;
+  const buffer = await AudioEngine.renderSongOffline(0, 44100);
+  const samples = buffer.getChannelData(0);
+  const meanSquare = samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length;
+  if (!Number.isFinite(meanSquare)) throw Error('Non-finite output');
+  return 10 * Math.log10(meanSquare + 1e-12);
 }
 
 async function run() {
@@ -43,7 +45,7 @@ async function run() {
       preset === 'electric-bass' ? 'E2' : preset === 'electric-rhythm' ? '[A2,E3,A3,C#4]' : 'C4';
     const level = await render({ preset }, token);
     if (level < -60 || level > -3) throw Error(preset + ' level out of range: ' + level);
-    results.textContent += '\n' + preset + '  ' + level.toFixed(1) + ' LUFS';
+    results.textContent += '\n' + preset + '  ' + level.toFixed(1) + ' dBFS';
   }
   for (const patch of [
     { source: { type: 'osc', wave: 'sawtooth' } },

@@ -6,7 +6,6 @@
     title: 'Acoustic Guitar Smoke Test',
     keyLabel: 'C major',
     description: 'AudioWorklet acoustic guitar across open strings (E2-E4), a C3-C5 scale, and strummed chords',
-    metrics: { engineHash: 'faf9387f', songHash: '623fea36', integratedLufs: -28.1, maxMomentaryLufs: -23.0, bandPower: [[83, 89, 80], [54, 86, 72], [78, 100, 85], [52, 96, 77], [72, 91, 77], [79, 91, 77], [81, 94, 78]] },
     reverbSend: 0.24,
     delaySend: 0.0,
     instruments: {

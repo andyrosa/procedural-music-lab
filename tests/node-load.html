@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music Lab node load measurement</title>
+<pre id="results">Measuring in this browser...</pre>
+<script>
+'use strict';
+// Measures the time per sample of each browser node and each instrument model, for NODE_FLOPS in audio-engine.js and
+// the *_FLOPS constants in dsp-worklet.js.
+const SAMPLE_RATE = 48000;
+const RENDER_SECONDS = 5;
+const RUNS = 3;
+const NOTES_PER_MODEL = 8;
+const results = document.getElementById('results');
+
+function startOscillator(context) {
+  const oscillator = context.createOscillator();
+  oscillator.start();
+  return oscillator;
+}
+
+function sweep(param, from, to) {
+  param.setValueAtTime(from, 0);
+  param.exponentialRampToValueAtTime(to, RENDER_SECONDS);
+}
+
+function createNoise(context, seconds, channelCount) {
+  const buffer = context.createBuffer(channelCount, seconds * SAMPLE_RATE, SAMPLE_RATE);
+  for (let channel = 0; channel < channelCount; channel++) {
+    const samples = buffer.getChannelData(channel);
+    for (let index = 0; index < samples.length; index++) {
+      samples[index] = (Math.random() - 0.5) * Math.exp(-5 * index / samples.length);
+    }
+  }
+  return buffer;
+}
+
+const source = setup => (context, count) => {
+  for (let index = 0; index < count; index++) {
+    setup(context).connect(context.destination);
+  }
+};
+
+const processor = setup => (context, count) => {
+  const input = startOscillator(context);
+  for (let index = 0; index < count; index++) {
+    const node = setup(context);
+    input.connect(node);
+    node.connect(context.destination);
+  }
+};
+
+const convolver = (seconds, channelCount) => (context, count) => {
+  const buffer = createNoise(context, seconds, channelCount);
+  processor(() => {
+    const node = context.createConvolver();
+    node.buffer = buffer;
+    return node;
+  })(context, count);
+};
+
+const createWorklet = (context, name) => new AudioWorkletNode(context, name,
+  { numberOfInputs: 0, outputChannelCount: [2], processorOptions: {} });
+
+const model = (name, midiNote, quality) => (context, count) => {
+  const node = createWorklet(context, name);
+  node.connect(context.destination);
+  for (let index = 0; index < count; index++) {
+    node.port.postMessage({
+      type: 'noteOn', midiNote, quality, velocity: 0.5, startSample: 0, releaseSample: RENDER_SECONDS * SAMPLE_RATE, vibratoCents: 10,
+    });
+  }
+};
+
+const CASES = [
+  ['baseline', 1, source(startOscillator)],
+  ...['high', 'medium', 'low', 'minimal'].flatMap(quality => [36, 60, 90].map(midiNote =>
+    ['piano ' + quality + ', note ' + midiNote, NOTES_PER_MODEL, model('bank-modal-piano-processor', midiNote, quality)])),
+  ...['high', 'medium', 'low'].flatMap(quality => [45, 57, 68].map(midiNote =>
+    ['electric guitar ' + quality + ', note ' + midiNote, NOTES_PER_MODEL, model('waveguide-electric-lead-processor', midiNote, quality)])),
+  ['acoustic guitar, note 40', NOTES_PER_MODEL, model('waveguide-acoustic-guitar-processor', 40)],
+  ['electric bass, note 28', NOTES_PER_MODEL, model('waveguide-electric-bass-processor', 28)],
+  ['worklet without notes', 16, source(context => createWorklet(context, 'waveguide-electric-bass-processor'))],
+  ['bufferSource', 200, source(context => {
+    const node = context.createBufferSource();
+    node.buffer = context.sharedNoise = context.sharedNoise || createNoise(context, RENDER_SECONDS, 1);
+    node.start();
+    return node;
+  })],
+  ['oscillator', 200, source(startOscillator)],
+  ['oscillatorSwept', 100, source(context => {
+    const node = startOscillator(context);
+    sweep(node.frequency, 400, 90);
+    return node;
+  })],
+  // An oscillator whose frequency another oscillator drives, as vibrato and frequency modulation do.
+  ['oscillatorModulated', 50, source(context => {
+    const node = startOscillator(context);
+    const depth = context.createGain();
+    depth.gain.value = 3;
+    startOscillator(context).connect(depth);
+    depth.connect(node.frequency);
+    return node;
+  })],
+  ['gain', 200, processor(context => context.createGain())],
+  ['gainSwept', 200, processor(context => {
+    const node = context.createGain();
+    sweep(node.gain, 1, 0.01);
+    return node;
+  })],
+  ['biquad', 100, processor(context => context.createBiquadFilter())],
+  ['biquadSwept', 50, processor(context => {
+    const node = context.createBiquadFilter();
+    sweep(node.frequency, 4000, 100);
+    return node;
+  })],
+  ['panner', 100, processor(context => context.createStereoPanner())],
+  ['delay', 50, processor(context => {
+    const node = context.createDelay(1);
+    node.delayTime.value = 0.3;
+    return node;
+  })],
+  ['shaper', 50, processor(context => {
+    const node = context.createWaveShaper();
+    node.curve = Float32Array.from({ length: 1024 }, (_unused, index) => Math.tanh(index / 256 - 2));
+    node.oversample = '2x';
+    return node;
+  })],
+  ['compressor', 20, processor(context => context.createDynamicsCompressor())],
+  ['convolver, 0.22 s', 8, convolver(0.22, 1)],
+  ['convolver, 2.1 s', 8, convolver(2.1, 2)],
+];
+
+async function measure(count, setup) {
+  let fastest = Infinity;
+  for (let run = 0; run < RUNS; run++) {
+    const context = new OfflineAudioContext(2, RENDER_SECONDS * SAMPLE_RATE, SAMPLE_RATE);
+    await context.audioWorklet.addModule('../dsp-worklet.js');
+    setup(context, count);
+    // Notes reach a worklet asynchronously.
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const startTime = performance.now();
+    await context.startRendering();
+    fastest = Math.min(fastest, performance.now() - startTime);
+  }
+  return fastest;
+}
+
+async function run() {
+  let baseline = 0;
+  results.textContent = 'Nanoseconds per sample';
+  for (const [name, count, setup] of CASES) {
+    const milliseconds = await measure(count, setup);
+    if (name === 'baseline') {
+      baseline = milliseconds;
+      continue;
+    }
+    const nanoseconds = (milliseconds - baseline) * 1e6 / (RENDER_SECONDS * SAMPLE_RATE) / count;
+    results.textContent += '\n' + name.padEnd(28) + nanoseconds.toFixed(1).padStart(8);
+  }
+  results.textContent += '\nDONE';
+}
+
+run().catch(error => { results.textContent += '\nFAIL ' + error.stack; });
+</script>
+</html>

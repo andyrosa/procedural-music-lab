@@ -30,27 +30,29 @@
   const OVERDRIVE_BIAS = 0.08;
   const EARLY_TAP_SECONDS = [0.019, 0.027, 0.036, 0.049, 0.063, 0.079];
   const EARLY_TAP_GAINS = [0.42, 0.36, 0.29, 0.24, 0.19, 0.14];
-  const LEVEL_ANALYSIS_SAMPLE_RATE = 44100;
-  const LEVEL_ANALYSIS_CHANNELS = 2;
-  const K_WEIGHT_SHELF_HZ = 1681.97445;
-  const K_WEIGHT_SHELF_GAIN_DB = 4.0;
-  const K_WEIGHT_HIGHPASS_HZ = 38.13547;
-  const K_WEIGHT_HIGHPASS_Q = 0.500327;
-  const LUFS_OFFSET_DB = -0.691;
-  const LUFS_ABSOLUTE_GATE_DB = -70.0;
-  const LUFS_RELATIVE_GATE_OFFSET_DB = -10.0;
-  const LUFS_HOP_SECONDS = 0.1;
-  const LUFS_INTEGRATED_BLOCK_SLICES = 4;
-  const LUFS_FLOOR_POWER = 1e-10;
-  // The band power graph measures, in each bar of a song, lows below BAND_POWER_LOW_MID_HZ,
-  // mids up to BAND_POWER_MID_HIGH_HZ, and highs above it.
-  const BAND_POWER_LOW_MID_HZ = 250;
-  const BAND_POWER_MID_HIGH_HZ = 4000;
-  const BAND_POWER_RANGE_DB = 48;
-  const BAND_POWER_FLOOR_POWER = 1e-12;
-  const BUTTERWORTH_Q = Math.SQRT1_2;
-  const FNV_OFFSET_BASIS = 2166136261;
-  const FNV_PRIME = 16777619;
+  const OUTPUT_CHANNELS = 2;
+  const LOAD_SAMPLE_RATE = 48000;
+  // A browser on Windows asks for audio about every 10 ms, and a window that takes longer to calculate is heard as a gap.
+  const LOAD_WINDOW_SECONDS = 0.01;
+  // The cost of one sample of each browser node, in nanoseconds on the measured computer, which song loads count as
+  // floating-point operations: one operation of the piano model took about 1 ns there. A plain count would mislead,
+  // because the browser calculates several values per instruction. Evidence: docs/evidence/node-load/results.txt.
+  const NODE_FLOPS = {
+    bufferSource: 6,
+    oscillator: 10,
+    oscillatorSwept: 37,
+    gain: 4,
+    gainSwept: 9,
+    biquad: 14,
+    biquadSwept: 83,
+    panner: 5,
+    delay: 10,
+    shaper: 78,
+    compressor: 131,
+    worklet: 22,
+    convolver: 18,
+    convolverPerImpulseSecond: 548,
+  };
   const MP3_EXPORT_SAMPLE_RATE = 44100;
   const MP3_EXPORT_BITRATE_KBPS = 192;
   const MP3_FRAME_SAMPLES = 1152;
@@ -58,10 +60,7 @@
   const MP3_PCM_NEG_SCALE = 32768;
   const MP3_PCM_POS_SCALE = 32767;
   const OFFLINE_CHUNK_BARS = 4;
-  // Offline renders draw their noise from this fixed seed, so that measuring an unchanged song
-  // again gives nearly the same values and a metrics diff shows real changes. With Math.random,
-  // repeated LUFS-M values differed by up to 1.0 LU; with this seed, LUFS values repeated and
-  // 4 of 15 songs differed by 1 to 2 points in one or two bands of the 31-band spectrum that the band power graph replaced (2026-12-07).
+  // Offline renders draw their noise from this fixed seed, so that two renders of an unchanged song are nearly the same.
   const OFFLINE_RENDER_RANDOM_SEED = 0x5eed1234;
   const SOUNDBOARD_DURATION_SECONDS = 0.22;
   const SOUNDBOARD_MODES_HZ = [92, 138, 196, 274, 388, 540, 790, 1180, 1740];
@@ -421,6 +420,12 @@
         softClip: createCurve(SOFT_CLIP_DRIVE, 0, true),
         overdrive: createCurve(OVERDRIVE_DRIVE, OVERDRIVE_BIAS, false),
       },
+      createWorkletNode: audioCtx.createWorkletNode || function (processor, options) {
+        if (typeof rootScope.AudioWorkletNode !== 'function') {
+          throw new Error('AudioWorkletNode is unavailable in this browser.');
+        }
+        return new rootScope.AudioWorkletNode(audioCtx, processor, options);
+      },
       karplusCache: new Map(),
       modalCache: new Map(),
       ownsAudioContext: !existingAudioCtx,
@@ -677,7 +682,7 @@
     const patchNames = Object.keys(patchByName);
 
     function createWorklet(processor, note) {
-      return new rootScope.AudioWorkletNode(audioCtx, processor, {
+      return engine.createWorkletNode(processor, {
         numberOfInputs: 0,
         numberOfOutputs: 1,
         outputChannelCount: [2],
@@ -767,9 +772,6 @@
       const needsMainMix = Boolean(sourceSpec.mainMix !== undefined && sourceSpec.mainMix !== 1.0);
       let workletInput = null;
       if (workletProcessorName) {
-        if (typeof rootScope.AudioWorkletNode !== 'function') {
-          throw new Error('AudioWorkletNode is unavailable in this browser.');
-        }
         workletInput = hasDynamicChain ? audioCtx.createGain() : createWorklet(workletProcessorName);
         if (sourceSpec.type === 'bankPiano') {
           if (!engine.soundboardImpulse) {
@@ -841,6 +843,7 @@
           startSample, releaseSample,
           pluckPos: sourceSpec.pluckPos,
           style: sourceSpec.style,
+          quality: sourceSpec.quality,
           pickupPos: sourceSpec.pickupPos,
           bendTo: bendToMidi, bendSec: bendSeconds,
           vibratoCents,
@@ -1641,7 +1644,6 @@
       totalSteps: totalSteps,
       instruments: Object.keys(resolvedSong.instruments),
       loopDurationSeconds: totalSteps * sixteenthSeconds,
-      metrics: resolvedSong.metrics || null,
     });
   }
 
@@ -2339,7 +2341,36 @@
     };
   }
 
-  function renderSongOffline(songIndexOrId, sampleRate, applyKWeighting, mutedInstruments) {
+  function forEachSongEvent(compiled, startBar, endBar, visit) {
+    const score = compiled.def.score;
+    const stepSeconds = 60 / score.bpm / 4;
+    for (let songBar = startBar; songBar < Math.min(compiled.totalBars, endBar); songBar++) {
+      const secCtx = resolveSection(compiled, songBar);
+      const tracks = secCtx.section.tracks.filter(function (track) {
+        return typeof track !== 'object'
+          || ((track.fromBar === undefined || secCtx.barInSection >= track.fromBar)
+            && (track.toBar === undefined || secCtx.barInSection < track.toBar));
+      });
+      for (let barStep = 0; barStep < STEPS_PER_BAR; barStep++) {
+        const stepIndex = songBar * STEPS_PER_BAR + barStep;
+        const eventTime = stepIndex * stepSeconds + computeStepOffset(score, stepIndex, stepSeconds);
+        const velocityScale = 0.88 + 0.12 * deterministicUnit(stepIndex + 311);
+        for (const track of tracks) {
+          const patternName = typeof track === 'object' ? track.pattern : track;
+          const pattern = compiled.indexedPatterns[patternName];
+          if (!pattern) {
+            throw new Error('Unknown pattern in section ' + secCtx.sectionName + ': ' + String(patternName));
+          }
+          const patternStep = (secCtx.barInSection * STEPS_PER_BAR + barStep) % pattern.totalSteps;
+          for (const event of pattern.byStep[patternStep] || []) {
+            visit(event, eventTime, velocityScale);
+          }
+        }
+      }
+    }
+  }
+
+  function renderSongOffline(songIndexOrId, sampleRate, mutedInstruments) {
     const OfflineCtor = rootScope.OfflineAudioContext || rootScope.webkitOfflineAudioContext;
     if (!OfflineCtor) {
       return Promise.reject(new Error('OfflineAudioContext is unavailable in this browser.'));
@@ -2355,33 +2386,14 @@
     const totalSongSteps = compiled.totalBars * STEPS_PER_BAR;
     const durationSeconds = totalSongSteps * stepSeconds;
     const frameCount = Math.max(1, Math.ceil(durationSeconds * sampleRate));
-    const offlineCtx = new OfflineCtor(LEVEL_ANALYSIS_CHANNELS, frameCount, sampleRate);
-
-    let destinationNode = offlineCtx.destination;
-    let kWeightShelf = null;
-    let kWeightHighpass = null;
-    if (applyKWeighting) {
-      kWeightShelf = offlineCtx.createBiquadFilter();
-      kWeightShelf.type = 'highshelf';
-      kWeightShelf.frequency.value = K_WEIGHT_SHELF_HZ;
-      kWeightShelf.gain.value = K_WEIGHT_SHELF_GAIN_DB;
-
-      kWeightHighpass = offlineCtx.createBiquadFilter();
-      kWeightHighpass.type = 'highpass';
-      kWeightHighpass.frequency.value = K_WEIGHT_HIGHPASS_HZ;
-      kWeightHighpass.Q.value = K_WEIGHT_HIGHPASS_Q;
-
-      kWeightShelf.connect(kWeightHighpass);
-      kWeightHighpass.connect(offlineCtx.destination);
-      destinationNode = kWeightShelf;
-    }
+    const offlineCtx = new OfflineCtor(OUTPUT_CHANNELS, frameCount, sampleRate);
 
     const workletReady = songUsesWorklet(songDef)
       ? ensureWorkletLoaded(offlineCtx)
       : Promise.resolve();
 
     return workletReady.then(function () {
-      const engine = createAudioEngine(offlineCtx, destinationNode, 1.0, createSeededRandom(OFFLINE_RENDER_RANDOM_SEED));
+      const engine = createAudioEngine(offlineCtx, offlineCtx.destination, 1.0, createSeededRandom(OFFLINE_RENDER_RANDOM_SEED));
       const buses = buildSongBuses(engine, songDef);
       const cleanupQueue = [];
       const runtime = createSongRuntime(engine, buses, songDef.instruments, cleanupQueue);
@@ -2405,46 +2417,11 @@
       }
 
       function scheduleBarRange(startBar, endBar) {
-        const startStep = startBar * STEPS_PER_BAR;
-        const endStep = Math.min(totalSongSteps, endBar * STEPS_PER_BAR);
-        for (let stepIndex = startStep; stepIndex < endStep; stepIndex++) {
-          const songBar = Math.floor(stepIndex / STEPS_PER_BAR);
-          const barStep = stepIndex % STEPS_PER_BAR;
-          const secCtx = resolveSection(compiled, songBar);
-          const stepInSection = secCtx.barInSection * STEPS_PER_BAR + barStep;
-          const scheduledTime = stepIndex * stepSeconds + computeStepOffset(score, stepIndex, stepSeconds);
-          const velocityScale = 0.88 + 0.12 * deterministicUnit(stepIndex + 311);
-          const tracks = secCtx.section.tracks;
-
-          for (let trackIndex = 0; trackIndex < tracks.length; trackIndex++) {
-            const trackSpec = tracks[trackIndex];
-            const isObj = typeof trackSpec === 'object' && trackSpec !== null;
-            if (isObj) {
-              if (trackSpec.fromBar !== undefined && secCtx.barInSection < trackSpec.fromBar) {
-                continue;
-              }
-              if (trackSpec.toBar !== undefined && secCtx.barInSection >= trackSpec.toBar) {
-                continue;
-              }
-            }
-            const patName = isObj ? trackSpec.pattern : trackSpec;
-            const patData = compiled.indexedPatterns[patName];
-            if (!patData) {
-              throw new Error('Unknown pattern in section ' + secCtx.sectionName + ': ' + String(patName));
-            }
-            const patStep = stepInSection % patData.totalSteps;
-            const stepEvents = patData.byStep[patStep];
-            if (stepEvents) {
-              for (let evtIndex = 0; evtIndex < stepEvents.length; evtIndex++) {
-                const stepEvent = stepEvents[evtIndex];
-                if (mutedSet && mutedSet.has(stepEvent.inst)) {
-                  continue;
-                }
-                runtime.trigger(stepEvent, scheduledTime, stepSeconds, velocityScale, 0);
-              }
-            }
+        forEachSongEvent(compiled, startBar, endBar, function (event, eventTime, velocityScale) {
+          if (!mutedSet || !mutedSet.has(event.inst)) {
+            runtime.trigger(event, eventTime, stepSeconds, velocityScale, 0);
           }
-        }
+        });
       }
 
       if (typeof offlineCtx.suspend === 'function' && typeof offlineCtx.resume === 'function') {
@@ -2474,12 +2451,6 @@
         pruneFinished(Infinity);
         runtime.dispose();
         engine.dispose();
-        if (kWeightShelf) {
-          kWeightShelf.disconnect();
-        }
-        if (kWeightHighpass) {
-          kWeightHighpass.disconnect();
-        }
         return renderedBuffer;
       });
     });
@@ -2550,320 +2521,169 @@
   }
 
   function renderSongMp3Blob(songIndexOrId, mutedInstruments) {
-    return renderSongOffline(songIndexOrId, MP3_EXPORT_SAMPLE_RATE, false, mutedInstruments).then(function (renderedBuffer) {
+    return renderSongOffline(songIndexOrId, MP3_EXPORT_SAMPLE_RATE, mutedInstruments).then(function (renderedBuffer) {
       return encodeMp3BlobAsync(renderedBuffer);
     });
   }
 
-  function createHighShelfBiquad(sampleRate, freqHz, gainDb) {
-    const amp = Math.pow(10, gainDb / 40);
-    const omega = (2 * Math.PI * freqHz) / sampleRate;
-    const cosW = Math.cos(omega);
-    const sinW = Math.sin(omega);
-    const alpha = (sinW / 2) * Math.sqrt(2);
-    const twoSqrtAAlpha = 2 * Math.sqrt(amp) * alpha;
-    const norm = (amp + 1) - (amp - 1) * cosW + twoSqrtAAlpha;
-    return {
-      b0: (amp * ((amp + 1) + (amp - 1) * cosW + twoSqrtAAlpha)) / norm,
-      b1: (-2 * amp * ((amp - 1) + (amp + 1) * cosW)) / norm,
-      b2: (amp * ((amp + 1) + (amp - 1) * cosW - twoSqrtAAlpha)) / norm,
-      a1: (2 * ((amp - 1) - (amp + 1) * cosW)) / norm,
-      a2: ((amp + 1) - (amp - 1) * cosW - twoSqrtAAlpha) / norm,
-    };
-  }
+  // Stands in for an AudioContext while a song is scheduled. It records the nodes that the engine makes in place of
+  // sound, so the load estimate follows every change of the engine and the instruments.
+  function createLoadContext() {
+    const nodes = [];
 
-  function createHighPassBiquad(sampleRate, freqHz, qFactor) {
-    const omega = (2 * Math.PI * freqHz) / sampleRate;
-    const cosW = Math.cos(omega);
-    const sinW = Math.sin(omega);
-    const alpha = sinW / (2 * qFactor);
-    const norm = 1 + alpha;
-    return {
-      b0: ((1 + cosW) / 2) / norm,
-      b1: (-(1 + cosW)) / norm,
-      b2: ((1 + cosW) / 2) / norm,
-      a1: (-2 * cosW) / norm,
-      a2: (1 - alpha) / norm,
-    };
-  }
-
-  function applyBiquadInPlace(samples, coeffs) {
-    let prevIn1 = 0;
-    let prevIn2 = 0;
-    let prevOut1 = 0;
-    let prevOut2 = 0;
-    for (let sampleIndex = 0; sampleIndex < samples.length; sampleIndex++) {
-      const inputVal = samples[sampleIndex];
-      const outputVal = coeffs.b0 * inputVal + coeffs.b1 * prevIn1 + coeffs.b2 * prevIn2
-        - coeffs.a1 * prevOut1 - coeffs.a2 * prevOut2;
-      prevIn2 = prevIn1;
-      prevIn1 = inputVal;
-      prevOut2 = prevOut1;
-      prevOut1 = outputVal;
-      samples[sampleIndex] = outputVal;
-    }
-  }
-
-  function createLowPassBiquad(sampleRate, freqHz, qFactor) {
-    const omega = (2 * Math.PI * freqHz) / sampleRate;
-    const cosW = Math.cos(omega);
-    const sinW = Math.sin(omega);
-    const alpha = sinW / (2 * qFactor);
-    const norm = 1 + alpha;
-    return {
-      b0: ((1 - cosW) / 2) / norm,
-      b1: (1 - cosW) / norm,
-      b2: ((1 - cosW) / 2) / norm,
-      a1: (-2 * cosW) / norm,
-      a2: (1 - alpha) / norm,
-    };
-  }
-
-  // Splits a mono copy of the song into lows, mids, and highs with cascaded Butterworth filters, cuts
-  // the song into sliceCount equal time slices (one per bar, since a song keeps one tempo), and
-  // returns one [low, mid, high] triple per slice: each band's power in that slice in dB, scaled to
-  // 0-100 over the BAND_POWER_RANGE_DB below the loudest band in any slice, so the triples compare
-  // across time and across bands.
-  function computeBandPowerOverTime(channelArrays, sampleRate, sliceCount) {
-    const totalFrames = channelArrays[0].length;
-    const leftData = channelArrays[0];
-    const rightData = channelArrays.length > 1 ? channelArrays[1] : leftData;
-    const mono = new Float32Array(totalFrames);
-    for (let sampleIdx = 0; sampleIdx < totalFrames; sampleIdx++) {
-      mono[sampleIdx] = 0.5 * (leftData[sampleIdx] + rightData[sampleIdx]);
-    }
-
-    const lowPassAtSplit = createLowPassBiquad(sampleRate, BAND_POWER_LOW_MID_HZ, BUTTERWORTH_Q);
-    const highPassAtSplit = createHighPassBiquad(sampleRate, BAND_POWER_LOW_MID_HZ, BUTTERWORTH_Q);
-    const lowPassAtHigh = createLowPassBiquad(sampleRate, BAND_POWER_MID_HIGH_HZ, BUTTERWORTH_Q);
-    const highPassAtHigh = createHighPassBiquad(sampleRate, BAND_POWER_MID_HIGH_HZ, BUTTERWORTH_Q);
-    const filterPlans = [
-      [lowPassAtSplit, lowPassAtSplit],
-      [highPassAtSplit, highPassAtSplit, lowPassAtHigh, lowPassAtHigh],
-      [highPassAtHigh, highPassAtHigh],
-    ];
-    const bandSignals = filterPlans.map(function (plan) {
-      const copy = new Float32Array(mono);
-      for (let stageIdx = 0; stageIdx < plan.length; stageIdx++) {
-        applyBiquadInPlace(copy, plan[stageIdx]);
-      }
-      return copy;
-    });
-
-    const sliceDb = [];
-    let maxDb = -Infinity;
-    for (let sliceIdx = 0; sliceIdx < sliceCount; sliceIdx++) {
-      const startSample = Math.floor((sliceIdx * totalFrames) / sliceCount);
-      const endSample = Math.floor(((sliceIdx + 1) * totalFrames) / sliceCount);
-      const bandDbs = bandSignals.map(function (signal) {
-        let powerSum = 0;
-        for (let sampleIdx = startSample; sampleIdx < endSample; sampleIdx++) {
-          powerSum += signal[sampleIdx] * signal[sampleIdx];
-        }
-        const meanPower = endSample > startSample ? powerSum / (endSample - startSample) : 0;
-        return 10 * Math.log10(Math.max(BAND_POWER_FLOOR_POWER, meanPower));
-      });
-      for (let bandIdx = 0; bandIdx < bandDbs.length; bandIdx++) {
-        maxDb = Math.max(maxDb, bandDbs[bandIdx]);
-      }
-      sliceDb.push(bandDbs);
-    }
-
-    return sliceDb.map(function (bandDbs) {
-      return bandDbs.map(function (bandDb) {
-        const ratio = clampValue((bandDb - (maxDb - BAND_POWER_RANGE_DB)) / BAND_POWER_RANGE_DB, 0, 1);
-        return Math.round(ratio * 100);
-      });
-    });
-  }
-
-  function measureSongLevels(songIndexOrId) {
-    return renderSongOffline(songIndexOrId, LEVEL_ANALYSIS_SAMPLE_RATE, false).then(function (renderedBuffer) {
-      const rawChannels = [];
-      for (let channelIndex = 0; channelIndex < renderedBuffer.numberOfChannels; channelIndex++) {
-        rawChannels.push(renderedBuffer.getChannelData(channelIndex));
-      }
-
-      const totalBars = REGISTERED_SONGS[resolveSongIndex(songIndexOrId)].totalBars;
-      const bandPower = computeBandPowerOverTime(rawChannels, renderedBuffer.sampleRate, totalBars);
-
-      const shelfCoeffs = createHighShelfBiquad(renderedBuffer.sampleRate, K_WEIGHT_SHELF_HZ, K_WEIGHT_SHELF_GAIN_DB);
-      const highpassCoeffs = createHighPassBiquad(renderedBuffer.sampleRate, K_WEIGHT_HIGHPASS_HZ, K_WEIGHT_HIGHPASS_Q);
-      const weightedChannels = [];
-      for (let channelIndex = 0; channelIndex < rawChannels.length; channelIndex++) {
-        const copy = new Float32Array(rawChannels[channelIndex]);
-        applyBiquadInPlace(copy, shelfCoeffs);
-        applyBiquadInPlace(copy, highpassCoeffs);
-        weightedChannels.push(copy);
-      }
-
-      const sliceSamples = Math.max(1, Math.round(renderedBuffer.sampleRate * LUFS_HOP_SECONDS));
-      const sliceCount = Math.floor(renderedBuffer.length / sliceSamples);
-      if (sliceCount === 0) {
-        const floorLufs = LUFS_OFFSET_DB + 10 * Math.log10(LUFS_FLOOR_POWER);
-        return { integratedLufs: floorLufs, maxMomentaryLufs: floorLufs, bandPower: bandPower };
-      }
-
-      const slicePowers = new Float64Array(sliceCount);
-      for (let sliceIndex = 0; sliceIndex < sliceCount; sliceIndex++) {
-        const startSample = sliceIndex * sliceSamples;
-        const endSample = startSample + sliceSamples;
-        let summedPower = 0;
-        for (let channelIndex = 0; channelIndex < weightedChannels.length; channelIndex++) {
-          const samples = weightedChannels[channelIndex];
-          let channelSumSq = 0;
-          for (let sampleIndex = startSample; sampleIndex < endSample; sampleIndex++) {
-            const sampleValue = samples[sampleIndex];
-            channelSumSq += sampleValue * sampleValue;
-          }
-          summedPower += channelSumSq / sliceSamples;
-        }
-        slicePowers[sliceIndex] = summedPower;
-      }
-
-      const blockSlices = Math.min(LUFS_INTEGRATED_BLOCK_SLICES, sliceCount);
-      const blockCount = sliceCount - blockSlices + 1;
-      const blockPowers = new Float64Array(blockCount);
-      let blockSum = 0;
-      for (let sliceIndex = 0; sliceIndex < blockSlices; sliceIndex++) {
-        blockSum += slicePowers[sliceIndex];
-      }
-      blockPowers[0] = blockSum / blockSlices;
-      let maxMomentaryPower = blockPowers[0];
-      for (let blockIndex = 1; blockIndex < blockCount; blockIndex++) {
-        blockSum += slicePowers[blockIndex + blockSlices - 1] - slicePowers[blockIndex - 1];
-        const blockPower = blockSum / blockSlices;
-        blockPowers[blockIndex] = blockPower;
-        if (blockPower > maxMomentaryPower) {
-          maxMomentaryPower = blockPower;
-        }
-      }
-
-      const absGatePower = Math.pow(10, (LUFS_ABSOLUTE_GATE_DB - LUFS_OFFSET_DB) / 10);
-      let absSum = 0;
-      let absCount = 0;
-      for (let blockIndex = 0; blockIndex < blockCount; blockIndex++) {
-        if (blockPowers[blockIndex] > absGatePower) {
-          absSum += blockPowers[blockIndex];
-          absCount += 1;
-        }
-      }
-
-      let gatedMeanPower = LUFS_FLOOR_POWER;
-      if (absCount > 0) {
-        const absMeanPower = absSum / absCount;
-        const relGatePower = absMeanPower * Math.pow(10, LUFS_RELATIVE_GATE_OFFSET_DB / 10);
-        let relSum = 0;
-        let relCount = 0;
-        for (let blockIndex = 0; blockIndex < blockCount; blockIndex++) {
-          const powerVal = blockPowers[blockIndex];
-          if (powerVal > absGatePower && powerVal > relGatePower) {
-            relSum += powerVal;
-            relCount += 1;
-          }
-        }
-        if (relCount > 0) {
-          gatedMeanPower = relSum / relCount;
-        }
-      }
-
-      return {
-        integratedLufs: LUFS_OFFSET_DB + 10 * Math.log10(Math.max(LUFS_FLOOR_POWER, gatedMeanPower)),
-        maxMomentaryLufs: LUFS_OFFSET_DB + 10 * Math.log10(Math.max(LUFS_FLOOR_POWER, maxMomentaryPower)),
-        bandPower: bandPower,
+    function createParam(owner) {
+      const param = { owner: owner, value: 0, isSwept: false };
+      param.setValueAtTime = param.cancelScheduledValues = function () {};
+      param.linearRampToValueAtTime = param.exponentialRampToValueAtTime = function () {
+        param.isSwept = true;
       };
-    });
-  }
-
-  function hashStringFnv1a(inputText) {
-    let hashVal = FNV_OFFSET_BASIS;
-    for (let charIndex = 0; charIndex < inputText.length; charIndex++) {
-      hashVal ^= inputText.charCodeAt(charIndex);
-      hashVal = Math.imul(hashVal, FNV_PRIME);
+      return param;
     }
-    return (hashVal >>> 0).toString(16).padStart(8, '0');
-  }
 
-  let cachedEngineHash = null;
-
-  function computeEngineHash() {
-    if (cachedEngineHash !== null) {
-      return cachedEngineHash;
+    function createNode(countFlops) {
+      const node = { inputs: [], countFlops: countFlops };
+      for (const name of ['gain', 'frequency', 'detune', 'Q', 'pan', 'delayTime', 'threshold', 'knee', 'ratio', 'attack', 'release']) {
+        node[name] = createParam(node);
+      }
+      node.connect = function (target) {
+        if (target.owner) {
+          target.isSwept = true;
+        }
+        (target.owner || target).inputs.push(node);
+        return target;
+      };
+      node.disconnect = node.setPeriodicWave = function () {};
+      node.start = function (startTime) {
+        node.startTime = startTime;
+      };
+      node.stop = function (stopTime) {
+        node.stopTime = stopTime;
+      };
+      nodes.push(node);
+      return node;
     }
-    const dspConstants = {
-      reverbDuration: REVERB_DURATION_SECONDS,
-      reverbPredelay: REVERB_PREDELAY_SECONDS,
-      reverbDecay: REVERB_DECAY_RATE,
-      reverbDamp: REVERB_DAMP_ALPHA,
-      delayLeft: DELAY_LEFT_SECONDS,
-      delayRight: DELAY_RIGHT_SECONDS,
-      delayFeedback: DELAY_FEEDBACK_GAIN,
-      delayFilterHz: DELAY_FILTER_HZ,
-      delayFilterQ: DELAY_FILTER_Q,
-      noiseSeconds: NOISE_BUFFER_SECONDS,
-      waveshaperSamples: WAVESHAPER_SAMPLES,
-      softClipDrive: SOFT_CLIP_DRIVE,
-      overdriveDrive: OVERDRIVE_DRIVE,
-      overdriveBias: OVERDRIVE_BIAS,
-      earlyTapSeconds: EARLY_TAP_SECONDS,
-      earlyTapGains: EARLY_TAP_GAINS,
-      levelSampleRate: LEVEL_ANALYSIS_SAMPLE_RATE,
-      kShelfHz: K_WEIGHT_SHELF_HZ,
-      kShelfGainDb: K_WEIGHT_SHELF_GAIN_DB,
-      kHighpassHz: K_WEIGHT_HIGHPASS_HZ,
-      kHighpassQ: K_WEIGHT_HIGHPASS_Q,
-      bandPowerLowMidHz: BAND_POWER_LOW_MID_HZ,
-      bandPowerMidHighHz: BAND_POWER_MID_HIGH_HZ,
-      bandPowerRangeDb: BAND_POWER_RANGE_DB,
-      offlineRandomSeed: OFFLINE_RENDER_RANDOM_SEED,
-    };
-    // dsp-worklet.js runs in the AudioWorklet scope, where this engine cannot read it, so the
-    // page also loads it as a script, which leaves its definition function on the global object.
-    const dspWorkletDefinition = rootScope.defineDspWorkletProcessors;
-    if (typeof dspWorkletDefinition !== 'function') {
-      throw new Error('Load dsp-worklet.js as a script before computing metrics hashes, because the engine hash covers the AudioWorklet instrument models.');
-    }
-    const dspSources = [
-      JSON.stringify(dspConstants),
-      dspWorkletDefinition.toString(),
-      createSeededRandom.toString(),
-      createWhiteNoiseBuffer.toString(),
-      createStereoImpulseBuffer.toString(),
-      syncWorkletPort.toString(),
-      createAudioEngine.toString(),
-      buildSongBuses.toString(),
-      listPatches.toString(),
-      createSongRuntime.toString(),
-      hasRelativeCutoff.toString(),
-      applyFilterChain.toString(),
-      getKarplusBuffer.toString(),
-      getModalBuffer.toString(),
-      createSoundboardImpulseBuffer.toString(),
-      createGuitarBodyImpulseBuffer.toString(),
-      computeStepOffset.toString(),
-      renderSongOffline.toString(),
-      createLowPassBiquad.toString(),
-      computeBandPowerOverTime.toString(),
-      measureSongLevels.toString(),
-    ].join('\n').replace(/\r\n/g, '\n');
-    cachedEngineHash = hashStringFnv1a(dspSources);
-    return cachedEngineHash;
-  }
 
-  function computeSongMetricsHashes(songIndexOrId) {
-    const resolvedIndex = resolveSongIndex(songIndexOrId);
-    const songDef = REGISTERED_SONGS[resolvedIndex].def;
-    const audioFields = Object.assign({}, songDef);
-    delete audioFields.metrics;
-    delete audioFields.id;
-    delete audioFields.title;
-    delete audioFields.style;
-    delete audioFields.keyLabel;
-    delete audioFields.description;
-    delete audioFields.synthesisSummary;
+    function nodeMaker(flops, sweptParamName, sweptFlops) {
+      return function () {
+        return createNode(function (node) {
+          return sweptParamName && node[sweptParamName].isSwept ? sweptFlops : flops;
+        });
+      };
+    }
+
     return {
-      engineHash: computeEngineHash(),
-      songHash: hashStringFnv1a(JSON.stringify(audioFields)),
+      nodes: nodes,
+      sampleRate: LOAD_SAMPLE_RATE,
+      destination: nodeMaker(0)(),
+      createBuffer: function (channelCount, length) {
+        const samples = new Float32Array(length);
+        return { duration: length / LOAD_SAMPLE_RATE, getChannelData: function () { return samples; } };
+      },
+      createPeriodicWave: function () { return {}; },
+      createBufferSource: nodeMaker(NODE_FLOPS.bufferSource),
+      createOscillator: nodeMaker(NODE_FLOPS.oscillator, 'frequency', NODE_FLOPS.oscillatorSwept),
+      createGain: nodeMaker(NODE_FLOPS.gain, 'gain', NODE_FLOPS.gainSwept),
+      createBiquadFilter: nodeMaker(NODE_FLOPS.biquad, 'frequency', NODE_FLOPS.biquadSwept),
+      createWaveShaper: nodeMaker(NODE_FLOPS.shaper),
+      createDelay: nodeMaker(NODE_FLOPS.delay),
+      createStereoPanner: nodeMaker(NODE_FLOPS.panner),
+      createDynamicsCompressor: nodeMaker(NODE_FLOPS.compressor),
+      createConvolver: function () {
+        return createNode(function (node) {
+          return NODE_FLOPS.convolver + NODE_FLOPS.convolverPerImpulseSecond * node.buffer.duration;
+        });
+      },
+      createWorkletNode: function (modelName, options) {
+        const model = rootScope.DSP_WORKLET_MODELS[modelName];
+        const node = nodeMaker(NODE_FLOPS.worklet)();
+        node.voices = [];
+        node.maxVoices = model.maxVoices;
+        node.port = {
+          postMessage: function (message) {
+            if (message.type === 'noteOn') {
+              node.voices.push(model.estimateVoice(message, LOAD_SAMPLE_RATE));
+            }
+          },
+        };
+        if (options.processorOptions.note) {
+          node.port.postMessage(options.processorOptions.note);
+          node.startTime = node.voices[0].startSample / LOAD_SAMPLE_RATE;
+          node.stopTime = node.voices[0].endSample / LOAD_SAMPLE_RATE;
+        }
+        return node;
+      },
+    };
+  }
+
+  // Estimates the floating-point operations per second that a song needs during playback: the average, and the peak in
+  // any LOAD_WINDOW_SECONDS. A note counts from its start to its end. An offline render takes longer than this estimate
+  // for a song with many short notes, because it schedules OFFLINE_CHUNK_BARS at once and a connected node that waits
+  // for its start costs almost as much as a sounding one (Edge 159, 2026-12-17, docs/evidence/node-load/results.txt).
+  function estimateSongLoad(songIndexOrId) {
+    const compiled = REGISTERED_SONGS[resolveSongIndex(songIndexOrId)];
+    const songDef = compiled.def;
+    const stepSeconds = 60 / songDef.score.bpm / 4;
+    const songSeconds = compiled.totalBars * STEPS_PER_BAR * stepSeconds;
+    const context = createLoadContext();
+    const engine = createAudioEngine(context, context.destination, 1.0, function () { return 0.5; });
+    // The sound of these buffers does not matter here, and calculating them is slow.
+    engine.karplusCache = engine.modalCache = { get: function () { return {}; } };
+    engine.soundboardImpulse = { duration: SOUNDBOARD_DURATION_SECONDS };
+    engine.guitarBodyImpulse = { duration: GUITAR_BODY_DURATION_SECONDS };
+    const runtime = createSongRuntime(engine, buildSongBuses(engine, songDef), songDef.instruments, []);
+    const sharedNodeCount = context.nodes.length;
+    forEachSongEvent(compiled, 0, compiled.totalBars, function (event, eventTime, velocityScale) {
+      runtime.trigger(event, eventTime, stepSeconds, velocityScale, 0);
+    });
+
+    const windows = new Float64Array(Math.ceil(songSeconds / LOAD_WINDOW_SECONDS));
+    function addLoad(startTime, endTime, flopsPerSample) {
+      const start = startTime / LOAD_WINDOW_SECONDS;
+      const end = Math.min(windows.length, endTime / LOAD_WINDOW_SECONDS);
+      for (let windowIndex = Math.floor(start); windowIndex < end; windowIndex++) {
+        windows[windowIndex] += flopsPerSample * LOAD_SAMPLE_RATE
+          * (Math.min(end, windowIndex + 1) - Math.max(start, windowIndex));
+      }
+    }
+
+    context.nodes.forEach(function (node, nodeIndex) {
+      const reach = nodeIndex < sharedNodeCount ? { startTime: 0, stopTime: songSeconds } : resolveReach(node);
+      addLoad(reach.startTime, reach.stopTime, node.countFlops(node));
+      if (node.voices) {
+        const voices = node.voices.sort(function (left, right) { return left.startSample - right.startSample; });
+        voices.forEach(function (voice, voiceIndex) {
+          // A model drops its oldest voice when a note exceeds its voice limit.
+          const replacement = voices[voiceIndex + node.maxVoices];
+          const endSample = replacement ? Math.min(voice.endSample, replacement.startSample) : voice.endSample;
+          const startTime = voice.startSample / LOAD_SAMPLE_RATE;
+          addLoad(startTime, endSample / LOAD_SAMPLE_RATE, voice.flopsPerSample);
+          if (voice.attackSeconds) {
+            addLoad(startTime, startTime + voice.attackSeconds, voice.attackFlopsPerSample - voice.flopsPerSample);
+          }
+        });
+      }
+    });
+
+    // When a note's node has signal: from its first source's start to its last source's stop.
+    function resolveReach(node) {
+      if (!node.reach) {
+        node.reach = node.inputs.reduce(function (reach, input) {
+          const inputReach = resolveReach(input);
+          return {
+            startTime: Math.min(reach.startTime, inputReach.startTime),
+            stopTime: Math.max(reach.stopTime, inputReach.stopTime),
+          };
+        }, {
+          startTime: node.startTime !== undefined ? node.startTime : Infinity,
+          stopTime: node.stopTime !== undefined ? node.stopTime : 0,
+        });
+      }
+      return node.reach;
+    }
+
+    return {
+      averageFlops: windows.reduce(function (sum, flops) { return sum + flops; }, 0) / windows.length,
+      peakFlops: windows.reduce(function (peak, flops) { return Math.max(peak, flops); }, 0),
     };
   }
 
@@ -3001,6 +2821,10 @@
           continue;
         }
         const source = instruments[name].source || {};
+        const model = (rootScope.DSP_WORKLET_MODELS || {})[WORKLET_PROCESSOR_BY_TYPE[source.type]];
+        if (model && model.qualities && !model.qualities.includes(source.quality)) {
+          issues.add(name + ': quality must be one of ' + model.qualities.join(', ') + '.');
+        }
         if (source.type === 'metal' || source.type === 'noise' || source.startHz !== undefined || name === 'rim') continue;
         for (const note of notes) {
           for (const pitch of [note.midi, note.grace, note.bendTo]) {
@@ -3715,8 +3539,8 @@
     getSongById: getSongById,
     lintSong: lintSong,
     pickRandomSong: pickRandomSong,
-    computeSongMetricsHashes: computeSongMetricsHashes,
-    measureSongLevels: measureSongLevels,
+    estimateSongLoad: estimateSongLoad,
+    renderSongOffline: renderSongOffline,
     renderSongMp3Blob: renderSongMp3Blob,
     renderSongSheetMusicHtml: renderSongSheetMusicHtml,
     renderSongBarsSheetMarkup: renderSongBarsSheetMarkup,

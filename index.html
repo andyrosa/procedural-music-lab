@@ -414,10 +414,6 @@
       text-align: right;
     }
 
-    .col-band-power {
-      text-align: left;
-    }
-
     .cluster-under {
       color: var(--cluster-under);
     }
@@ -618,24 +614,6 @@
 
     button.has-muted {
       border-color: var(--accent);
-    }
-
-    .band-power-svg {
-      display: block;
-      width: 93px;
-      height: 20px;
-    }
-
-    .band-power-bar.band-low {
-      fill: var(--accent);
-    }
-
-    .band-power-bar.band-mid {
-      fill: var(--ok);
-    }
-
-    .band-power-bar.band-high {
-      fill: var(--danger);
     }
 
     body.is-performance-view {
@@ -1245,9 +1223,8 @@
             <th class="col-bpm">BPM</th>
             <th class="col-bpm">Length</th>
             <th class="col-bpm">KB</th>
-            <th class="col-bpm" title="Integrated Loudness (ITU-R BS.1770-4 / EBU R128): perceived overall loudness of the whole track in LUFS. 0 is full scale; closer to 0 is louder (streaming targets about -14 LUFS).">LUFS-I</th>
-            <th class="col-bpm" title="Momentary Max Loudness (ITU-R BS.1770-4 / EBU R128): loudest 0.4-second window in the track in LUFS. Captures sudden loud bursts; closer to 0 is louder.">LUFS-M</th>
-            <th class="col-band-power" title="Power over time: one stacked bar per bar of the song from start (left) to end (right), each of lows below 250 Hz (blue), mids from 250 Hz to 4 kHz (green), and highs above 4 kHz (red), over a 48 dB range below the song's loudest band in any bar.">Power</th>
+            <th class="col-bpm" title="Estimated average processing load during playback, in millions of floating-point operations per second. A song stutters when the device cannot calculate this many.">MFLOPS</th>
+            <th class="col-bpm" title="Estimated processing load of the song's busiest 10 ms, in millions of floating-point operations per second.">Peak</th>
             <th class="col-action">Loop</th>
             <th class="col-action">Inst</th>
             <th class="col-action">Share</th>
@@ -1405,9 +1382,8 @@
       const bpmCells = [];
       const lengthCells = [];
       const sizeCells = [];
-      const integratedLufsCells = [];
-      const surpriseLufsCells = [];
-      const bandPowerCells = [];
+      const averageLoadCells = [];
+      const peakLoadCells = [];
 
       let activeShareTarget = null;
       let activeInstTarget = null;
@@ -2387,17 +2363,13 @@
           sizeCell.className = 'col-bpm col-spec';
           sizeCell.setAttribute('data-label', 'KB');
 
-          const integratedLufsCell = document.createElement('td');
-          integratedLufsCell.className = 'col-bpm col-spec';
-          integratedLufsCell.setAttribute('data-label', 'LUFS-I');
+          const averageLoadCell = document.createElement('td');
+          averageLoadCell.className = 'col-bpm col-spec';
+          averageLoadCell.setAttribute('data-label', 'MFLOPS');
 
-          const surpriseLufsCell = document.createElement('td');
-          surpriseLufsCell.className = 'col-bpm col-spec';
-          surpriseLufsCell.setAttribute('data-label', 'LUFS-M');
-
-          const bandPowerCell = document.createElement('td');
-          bandPowerCell.className = 'col-band-power col-spec';
-          bandPowerCell.setAttribute('data-label', 'Power');
+          const peakLoadCell = document.createElement('td');
+          peakLoadCell.className = 'col-bpm col-spec';
+          peakLoadCell.setAttribute('data-label', 'Peak');
 
           const actionCell = document.createElement('td');
           actionCell.className = 'col-action col-play';
@@ -2468,9 +2440,8 @@
           tableRow.appendChild(bpmCell);
           tableRow.appendChild(lengthCell);
           tableRow.appendChild(sizeCell);
-          tableRow.appendChild(integratedLufsCell);
-          tableRow.appendChild(surpriseLufsCell);
-          tableRow.appendChild(bandPowerCell);
+          tableRow.appendChild(averageLoadCell);
+          tableRow.appendChild(peakLoadCell);
           tableRow.appendChild(actionCell);
           tableRow.appendChild(instCell);
           tableRow.appendChild(shareCell);
@@ -2482,9 +2453,8 @@
           bpmCells.push(bpmCell);
           lengthCells.push(lengthCell);
           sizeCells.push(sizeCell);
-          integratedLufsCells.push(integratedLufsCell);
-          surpriseLufsCells.push(surpriseLufsCell);
-          bandPowerCells.push(bandPowerCell);
+          averageLoadCells.push(averageLoadCell);
+          peakLoadCells.push(peakLoadCell);
           fragment.appendChild(tableRow);
         }
         songTableBody.appendChild(fragment);
@@ -2504,7 +2474,9 @@
         return 0;
       }
 
-      const LUFS_CLUSTER_HALF_BAND_LU = 1.5;
+      const LOAD_CLUSTER_HALF_BAND_MFLOPS = 100;
+      const FLOPS_PER_MFLOPS = 1e6;
+      let loadEstimateTimer = 0;
       const BPM_CLUSTER_HALF_BAND = 15;
       const LENGTH_CLUSTER_HALF_BAND_SECONDS = 5;
       const KB_CLUSTER_HALF_BAND = 2.0;
@@ -2854,108 +2826,54 @@
         }, AUTOPLAY_CHECK_DELAY_MS);
       }
 
-      const BAND_POWER_CLASSES = ['band-low', 'band-mid', 'band-high'];
+      // Estimates one song per timer tick, because all songs at once would freeze the page.
+      function populateSongLoads() {
+        const songs = audioEngine.SONGS;
+        const averages = [];
+        const peaks = [];
 
-      // Draws one stacked bar per bar of the song: lows at the bottom, then mids, then highs, each
-      // band taking up to a third of the height. Songs run from 4 to about 80 bars, so the gap
-      // between bars shrinks with them to keep every bar visible in the fixed width.
-      function renderBandPowerSvg(bandPower) {
-        const svgNs = 'http://www.w3.org/2000/svg';
-        const svgWidth = 93;
-        const svgHeight = 20;
-        const barStep = svgWidth / bandPower.length;
-        const barWidth = barStep - Math.min(1, barStep * 0.3);
-        const bandHeightScale = svgHeight / (BAND_POWER_CLASSES.length * 100);
-        const svg = document.createElementNS(svgNs, 'svg');
-        svg.setAttribute('class', 'band-power-svg');
-        svg.setAttribute('viewBox', '0 0 ' + svgWidth + ' ' + svgHeight);
-        svg.setAttribute('aria-label', 'Low, mid, and high band power over the song');
-        for (let sliceIndex = 0; sliceIndex < bandPower.length; sliceIndex++) {
-          let stackTop = svgHeight;
-          for (let bandIndex = 0; bandIndex < BAND_POWER_CLASSES.length; bandIndex++) {
-            const pct = Math.max(0, Math.min(100, bandPower[sliceIndex][bandIndex]));
-            const barHeight = pct * bandHeightScale;
-            if (barHeight <= 0) {
+        function showLoads(cells, values, description) {
+          const median = computeMedian(values.filter(Number.isFinite));
+          for (let songIndex = 0; songIndex < songs.length; songIndex++) {
+            if (!Number.isFinite(values[songIndex])) {
               continue;
             }
-            stackTop -= barHeight;
-            const rect = document.createElementNS(svgNs, 'rect');
-            rect.setAttribute('class', 'band-power-bar ' + BAND_POWER_CLASSES[bandIndex]);
-            rect.setAttribute('x', (sliceIndex * barStep).toFixed(2));
-            rect.setAttribute('y', stackTop.toFixed(2));
-            rect.setAttribute('width', barWidth.toFixed(2));
-            rect.setAttribute('height', barHeight.toFixed(2));
-            svg.appendChild(rect);
-          }
-        }
-        return svg;
-      }
-
-      function isBandPowerGrid(value, totalBars) {
-        return Array.isArray(value)
-          && value.length === totalBars
-          && value.every(function (slice) {
-            return Array.isArray(slice) && slice.length === BAND_POWER_CLASSES.length && slice.every(Number.isFinite);
-          });
-      }
-
-      function populateSongLevels() {
-        const songs = audioEngine.SONGS;
-        const validated = new Array(songs.length);
-        const integratedValues = [];
-        const momentaryValues = [];
-
-        for (let songIndex = 0; songIndex < songs.length; songIndex++) {
-          const song = songs[songIndex];
-          const cached = song.metrics;
-          const expected = typeof audioEngine.computeSongMetricsHashes === 'function'
-            ? audioEngine.computeSongMetricsHashes(songIndex)
-            : null;
-          if (cached && expected
-            && cached.engineHash === expected.engineHash
-            && cached.songHash === expected.songHash
-            && typeof cached.integratedLufs === 'number'
-            && typeof cached.maxMomentaryLufs === 'number'
-            && isBandPowerGrid(cached.bandPower, song.totalBars)) {
-            validated[songIndex] = cached;
-            integratedValues.push(cached.integratedLufs);
-            momentaryValues.push(cached.maxMomentaryLufs);
-          } else {
-            validated[songIndex] = null;
+            const cluster = applyMetricClusterClass(cells[songIndex], values[songIndex], median, LOAD_CLUSTER_HALF_BAND_MFLOPS);
+            cells[songIndex].title = description + ': ' + values[songIndex].toFixed(0) + ' MFLOPS (' + cluster
+              + '; catalog median ' + median.toFixed(0) + ' +/- ' + LOAD_CLUSTER_HALF_BAND_MFLOPS + ' MFLOPS).';
           }
         }
 
-        const integratedMedian = computeMedian(integratedValues);
-        const momentaryMedian = computeMedian(momentaryValues);
-
-        for (let songIndex = 0; songIndex < songs.length; songIndex++) {
-          const cached = validated[songIndex];
-          if (cached !== null) {
-            const jumpLu = cached.maxMomentaryLufs - cached.integratedLufs;
-            const integratedCluster = applyMetricClusterClass(integratedLufsCells[songIndex], cached.integratedLufs, integratedMedian, LUFS_CLUSTER_HALF_BAND_LU);
-            setTextIfChanged(integratedLufsCells[songIndex], cached.integratedLufs.toFixed(1));
-            integratedLufsCells[songIndex].title = 'Overall perceived loudness: ' + cached.integratedLufs.toFixed(1)
-              + ' LUFS (' + integratedCluster + '; catalog median ' + integratedMedian.toFixed(1)
-              + ' +/- ' + LUFS_CLUSTER_HALF_BAND_LU.toFixed(1) + ' LU).';
-
-            const momentaryCluster = applyMetricClusterClass(surpriseLufsCells[songIndex], cached.maxMomentaryLufs, momentaryMedian, LUFS_CLUSTER_HALF_BAND_LU);
-            setTextIfChanged(surpriseLufsCells[songIndex], cached.maxMomentaryLufs.toFixed(1));
-            surpriseLufsCells[songIndex].title = 'Loudest 0.4 s moment: ' + cached.maxMomentaryLufs.toFixed(1)
-              + ' LUFS (+' + jumpLu.toFixed(1) + ' LU above overall loudness; '
-              + momentaryCluster + '; catalog median ' + momentaryMedian.toFixed(1)
-              + ' +/- ' + LUFS_CLUSTER_HALF_BAND_LU.toFixed(1) + ' LU).';
-
-            bandPowerCells[songIndex].textContent = '';
-            bandPowerCells[songIndex].appendChild(renderBandPowerSvg(cached.bandPower));
-            bandPowerCells[songIndex].title = 'Low, mid, and high power in each of the song\'s ' + cached.bandPower.length + ' bars.';
-          } else {
-            const label = songs[songIndex].metrics ? 'Stale' : 'Not available';
-            applyMetricClusterClass(integratedLufsCells[songIndex], 0, null, LUFS_CLUSTER_HALF_BAND_LU);
-            applyMetricClusterClass(surpriseLufsCells[songIndex], 0, null, LUFS_CLUSTER_HALF_BAND_LU);
-            setTextIfChanged(integratedLufsCells[songIndex], label);
-            setTextIfChanged(surpriseLufsCells[songIndex], label);
-            setTextIfChanged(bandPowerCells[songIndex], label);
+        function estimateNextSong() {
+          const songIndex = averages.length;
+          if (songIndex === songs.length) {
+            showLoads(averageLoadCells, averages, 'Estimated average load');
+            showLoads(peakLoadCells, peaks, 'Estimated load of the busiest 10 ms');
+            return;
           }
+          try {
+            const load = audioEngine.estimateSongLoad(songIndex);
+            averages.push(load.averageFlops / FLOPS_PER_MFLOPS);
+            peaks.push(load.peakFlops / FLOPS_PER_MFLOPS);
+            setTextIfChanged(averageLoadCells[songIndex], averages[songIndex].toFixed(0));
+            setTextIfChanged(peakLoadCells[songIndex], peaks[songIndex].toFixed(0));
+          } catch (estimateError) {
+            // One song that cannot be estimated, such as a song with an unknown instrument quality, shows its
+            // error in its own row, and the other songs still get their estimates.
+            averages.push(NaN);
+            peaks.push(NaN);
+            for (const cell of [averageLoadCells[songIndex], peakLoadCells[songIndex]]) {
+              setTextIfChanged(cell, 'Error');
+              cell.title = estimateError.message;
+            }
+            console.error(estimateError);
+          }
+          loadEstimateTimer = setTimeout(estimateNextSong, 0);
+        }
+
+        clearTimeout(loadEstimateTimer);
+        if (songs.length > 0) {
+          loadEstimateTimer = setTimeout(estimateNextSong, 0);
         }
       }
 
@@ -2989,9 +2907,9 @@
         bpmCells.length = 0;
         lengthCells.length = 0;
         sizeCells.length = 0;
-        integratedLufsCells.length = 0;
-        surpriseLufsCells.length = 0;
-        bandPowerCells.length = 0;
+        averageLoadCells.length = 0;
+        peakLoadCells.length = 0;
+        clearTimeout(loadEstimateTimer);
         songScriptUrls.length = 0;
         songShareUrls.length = 0;
         songFileSizesBytes.length = 0;
@@ -3034,7 +2952,7 @@
         buildTableRows();
         populateTempoAndLengthClusters();
         populateSongSizes();
-        populateSongLevels();
+        populateSongLoads();
         renderPlayerState(player.getState());
         if (runAutoPlay && requestedViewParam !== VIEW_MODE_SHEET) {
           autoPlayFromQuery(forceSongIndex);

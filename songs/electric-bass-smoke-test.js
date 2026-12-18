@@ -6,7 +6,6 @@
     title: 'Electric Bass Smoke Test',
     keyLabel: 'E major',
     description: 'AudioWorklet electric bass playing an E1-E2 major scale in fingerstyle, picked, and slap styles',
-    metrics: { engineHash: 'faf9387f', songHash: 'f9597b85', integratedLufs: -13.0, maxMomentaryLufs: -10.9, bandPower: [[99, 35, 0], [96, 42, 0], [94, 48, 7], [91, 59, 7], [100, 44, 25], [94, 54, 23]] },
     reverbSend: 0.12,
     delaySend: 0.0,
     instruments: {

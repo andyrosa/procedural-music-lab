@@ -8,7 +8,7 @@
   const guitar = {
     sourcePaperUrl: 'https://doi.org/10.1162/COMJ_a_00066',
     sourcePaperLabel: 'Lindroos, Penttinen & Välimäki (2011)',
-    source: { type: 'electricLead', pluckPos: .445, pickupPos: .098 },
+    source: { type: 'electricLead', quality: 'high', pluckPos: .445, pickupPos: .098 },
   };
 
   rootScope.AudioEngine.registerPreset('electric-lead-direct', {

@@ -12,6 +12,7 @@
     sourcePaperLabel: 'Bank, Zambon & Fontana (2010)',
     source: {
       type: 'bankPiano',
+      quality: 'high',
       soundboardMix: 0.65,
     },
     chain: [

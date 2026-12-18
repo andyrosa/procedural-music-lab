@@ -27,7 +27,6 @@ Wrap each song file in an immediately invoked function expression (IIFE) and cal
 | `description` | string | No | Short description of the track shown in the table `Description` column and sheet music subtitle. |
 | `reverbSend` | number | Yes | Gain (0.0 to 1.0) sent from the `wet`, `delay`, and `pump` buses to the stereo convolution reverb. |
 | `delaySend` | number | Yes | Gain (0.0 to 1.0) sent from the `delay` bus to the stereo ping-pong delay. |
-| `metrics` | object | No | Cached measurement block written by [update-metrics.js](update-metrics.js): `{ engineHash, songHash, integratedLufs, maxMomentaryLufs, bandPower }`, where `bandPower` holds one `[low, mid, high]` triple of values from 0 to 100 per bar of the song. |
 | `instruments` | object | Yes | Map of instrument names to patch definitions. |
 | `score` | object | Yes | Tempo, groove timing, reusable patterns, and ordered sections. |
 
@@ -208,10 +207,12 @@ The kit provides these instrument names for the `inst` field in a pattern. Use `
 | `modal` | `modes` (`[{ ratio, gain, decay }]`), `exciterSec`, `exciterMix`, `exciterBright`, `pitchDrop`, `pitchDropSec` | Cached modal-resonator buffer with filtered noise exciter and optional pitch drop. |
 | `noise` | `loop`, `gain` | White-noise buffer source with randomized start offset. |
 | `metal` | `ratios` (number array), `multiplier`, `clusterGain` | Bank of square oscillators at `ratio * multiplier` Hz for cymbals and metallic percussion. |
-| `bankPiano` | `soundboardMix` | `AudioWorklet` modal grand piano (Bank, Zambon, and Fontana 2010) with stiff-string inharmonicity, dual-polarization two-stage decay, felt-hammer dynamics, phantom partials, and soundboard convolution (requires HTTPS or localhost). |
+| `bankPiano` | `quality`, `soundboardMix` | `AudioWorklet` modal grand piano (Bank, Zambon, and Fontana 2010) with stiff-string inharmonicity, dual-polarization two-stage decay, felt-hammer dynamics, phantom partials, and soundboard convolution (requires HTTPS or localhost). `quality` is required and trades tone for processing load: `high` (up to 28 string modes, two polarizations), `medium` (16 modes, two polarizations), `low` (8 modes, one polarization), or `minimal` (4 modes, one polarization). |
 | `acousticGuitar` | `pluckPos`, `bodyMix` | `AudioWorklet` extended digital waveguide acoustic guitar (Valimaki et al. 1996) with dual-polarization strings, Thiran fractional-delay tuning, pluck-position comb excitation, and guitar-body convolution (requires HTTPS or localhost). |
 | `waveguideBass` | `style` (`finger`, `pick`, `slap`), `pluckPos` | `AudioWorklet` extended digital waveguide electric bass (Valimaki et al. 1996) with dual-polarization strings, Thiran fractional-delay tuning, magnetic pickup comb filtering, and finger/pick/slap excitations (requires HTTPS or localhost). |
-| `electricLead` | `pluckPos`, `pickupPos` | `AudioWorklet` electric guitar based on [Lindroos, Penttinen and Välimäki (2011)](https://doi.org/10.1162/COMJ_a_00066). Measure the pick position as a fraction of the fretted string length and pickup position as a fraction of the open string length, both from the bridge. Requires HTTPS or localhost. |
+| `electricLead` | `quality`, `pluckPos`, `pickupPos` | `AudioWorklet` electric guitar based on [Lindroos, Penttinen and Välimäki (2011)](https://doi.org/10.1162/COMJ_a_00066). Measure the pick position as a fraction of the fretted string length and pickup position as a fraction of the open string length, both from the bridge. `quality` is required and trades tone for processing load: `high` (two polarizations), `medium` (one polarization), or `low` (one polarization without string dispersion). Requires HTTPS or localhost. |
+
+The concert piano and the electric guitar presets use `quality: 'high'`. A song lowers the processing load of one part by overriding it, for example `piano: { preset: 'bank-concert-piano', source: { quality: 'low' } }`, and the `MFLOPS` column of the player shows the effect. `node check-songs.js` reports a quality that the instrument does not have.
 
 Use `electric-lead-direct` for the clean pickup with its high shelf. The `electric-lead` preset adds overdrive and cabinet filters. Its notes accept bends and vibrato (`%`, peak depth in cents, default 5, zero for a steady hold). Bends retune the vibrating string and vibrato builds after the attack. For example, `C5>D5+25c~.028:7.9+8@.37%6` plays a quick bend with light vibrato.
 
@@ -392,5 +393,4 @@ A sound effect whose timing comes from a calculation, such as a helicopter that 
 
 1. Save the file as `songs/<id>.js` (in this repository or in a parent repository's `songs/` folder).
 2. Add `'<id>.js'` to `window.MUSIC_LAB_CATALOG` in `songs/catalog.js`.
-3. Run `node check-songs.js` and review any warnings before rendering.
-4. Run `node update-metrics.js --detach --song <id>` to populate the cached `metrics` field in the background. Both commands accept `--songs-dir <path>` for songs outside this repository. Agent note: the user never wants to wait for `update-metrics.js`; always run it off the main thread.
+3. Run `node check-songs.js` and review any warnings before rendering. It accepts `--songs-dir <path>` for songs outside this repository.

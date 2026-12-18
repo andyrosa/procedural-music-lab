@@ -1,0 +1,113 @@
+Processing Cost of Web Audio Nodes and Instrument Models
+Date: 2026-12-17
+Computer: Intel Core i7-6820HK 2.70 GHz, Windows 10 19045, Microsoft Edge 159.0.4402.55, headless.
+
+1. Cost per node and per note
+
+Method: tests/node-load.html renders 5 s at 48000 Hz with many copies of one node or 8 notes of one model, keeps the
+fastest of 3 runs, and subtracts a render with one oscillator. The computer was in normal use: three runs of the
+instrument models agreed within about 20%, and a fourth run, with other programs busy, took twice as long.
+
+Nanoseconds per sample
+piano high, note 36            726.3
+piano high, note 60            605.2
+piano high, note 90            369.1
+piano medium, note 36          382.2
+piano medium, note 60          384.8
+piano medium, note 90          276.7
+piano low, note 36             130.4
+piano low, note 60             138.5
+piano low, note 90             105.8
+piano minimal, note 36          96.4
+piano minimal, note 60          95.1
+piano minimal, note 90          79.8
+electric guitar high, note 45   173.0
+electric guitar high, note 57   217.8
+electric guitar high, note 68   221.9
+electric guitar medium, note 45   112.0
+electric guitar medium, note 57   112.3
+electric guitar medium, note 68   110.2
+electric guitar low, note 45    92.6
+electric guitar low, note 57    89.7
+electric guitar low, note 68    89.8
+acoustic guitar, note 40       136.8
+electric bass, note 28          67.9
+worklet without notes           32.4
+bufferSource                     4.6
+oscillator                      13.2
+oscillatorSwept                 42.4
+gain                             5.0
+gainSwept                        8.5
+biquad                          13.3
+biquadSwept                     84.4
+panner                           5.4
+delay                           12.6
+shaper                         101.0
+compressor                     141.1
+convolver, 0.22 s              155.8
+convolver, 2.1 s              1243.3
+
+The constants in audio-engine.js (NODE_FLOPS) and dsp-worklet.js (*_FLOPS) are these times, rounded over the runs, with
+1 ns counted as 1 floating-point operation. That scale comes from the first measurement of the piano model, whose
+source then did about 800 operations per sample for a note with 28 modes and took 797 ns. At that scale, 1000 MFLOPS
+is all of the time available on this computer.
+
+2. Findings in the electric guitar model
+
+Before the changes of 2026-12-17, one electric guitar note took 835 ns (note 45) to 1098 ns (note 68) per sample.
+
+- Reads of the worklet globals. The voice read sampleRate once per sample, and the processor read currentFrame once
+  per sample. With the other changes in place, one note took 455 to 474 ns with these reads and 146 to 174 ns with
+  copies of the values on the voice and in a local variable.
+- Denormal numbers. In Node 26, after the pick pulse of note 57, the two filter states of the pick comb stayed at
+  5e-324 and -5e-324 and never reached zero. That note took 426 ns per sample and note 76 took 190 ns. The voice now
+  stops the pick comb when the pulse is over and its output is under 1e-9, and note 57 then took 190 to 237 ns.
+- Control rate. The model calculated the pitch and the loop gain with five exp and sin calls per sample. It now
+  calculates them once per 16 samples and moves the pitch in a straight line between them. Over 2 s of three test
+  phrases, the largest difference from the old output was 84 to 88 dB below the peak.
+
+3. Estimate compared with whole songs
+
+Method: one browser rendered each whole song offline at 44100 Hz, with every instrument at quality "high". "Time
+used" is the render time between the points where the engine schedules notes, divided by the length of the song.
+Kingston Crossroads took 53.7% in a second run.
+
+Song                   Estimated average MFLOPS   Time used
+Mirrorball Pulse                            343       29.2%
+Southside Shuffle                           302       28.6%
+Still Cold Outside                          215       24.0%
+Festival Drop                               212       25.5%
+Westside 808                                211       25.2%
+Kingston Crossroads                         205       40.3%
+High Voltage Riff                           157       17.2%
+Velvet Groove                               132       15.9%
+Red Earth Signal                            131       14.4%
+Pixel Hero                                  101       17.1%
+
+Before the piano and the electric guitar were changed, the same method gave 102.8% for Mirrorball Pulse (estimate
+1232), 79.4% for Southside Shuffle (1001), 40.3% for Westside 808 (420), and 47.4% for Kingston Crossroads (320).
+
+4. Nodes that wait for their start time
+
+Kingston Crossroads took 40% to 54% of the time for an estimate of 205 MFLOPS, about twice the share of the other
+songs. Rendered with the organ muted, it took 19.1% and 19.4%, against 38.1% and 39.6% with nothing muted, so the
+organ took about 20% of the time, and its estimate is 20 MFLOPS, which is 2%. Removing the organ's vibrato, tremolo,
+shaper, or detuned oscillators, one at a time, changed the time by 3 points at most.
+
+Cause: the offline render schedules 4 bars of notes at once (OFFLINE_CHUNK_BARS), so the nodes of each note stay
+connected for up to 4 bars before the note starts, and a connected node that waits for its source to start costs
+almost as much as a sounding one. The organ plays 32 notes per bar, each with about 14 nodes.
+
+Nanoseconds per sample for a chain of oscillator, gain, and biquad filter (same method as section 1)
+chain sounding                  34.1
+chain not yet started           20.1
+chain stopped at 0.1 s           0.9
+
+Live playback schedules 0.16 s ahead (LOOKAHEAD_SECONDS), so there a note waits 0.16 s at most. For the Kingston
+organ that is about 2 waiting notes at a time, about 9 MFLOPS. The estimate leaves the waiting time out. "Time used"
+in section 3 includes it, so it is higher than the load of live playback for a song with many short notes on
+instruments built from nodes.
+
+An oscillator whose frequency another oscillator drives took 44 ns per sample (56.1 with its driving oscillator and
+gain, which took 11.9 alone), the same as an oscillator with a frequency ramp (45.0 in that run), so the estimate
+counts both as oscillatorSwept.

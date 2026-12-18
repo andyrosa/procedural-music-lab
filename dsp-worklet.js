@@ -1,9 +1,8 @@
 'use strict';
 
-// The AudioWorklet scope calls this function to register the processors. A page that loads this
-// file as a classic script gets the function as a global instead, so that computeEngineHash in
-// audio-engine.js can hash its source and mark cached song metrics stale when a model changes.
-function defineDspWorkletProcessors() {
+// The AudioWorklet scope runs these models. A page that loads this file as a script gets the classes in
+// DSP_WORKLET_MODELS instead, so that audio-engine.js can estimate the load of a song from each model's estimateVoice.
+function defineDspWorkletProcessors(AudioWorkletProcessor, registerProcessor) {
   // AudioWorklet processor implementing Bank, Zambon, and Fontana (2010, IEEE TASLP),
   // "A Modal-Based Real-Time Piano Synthesizer", https://doi.org/10.1109/TASL.2010.2040524
   // Models coupled nonlinear felt hammer, 1/2/3-string unison tension, stiff-string
@@ -14,13 +13,41 @@ function defineDspWorkletProcessors() {
   const FREQ_A4_HZ = 440;
   const SEMITONES_PER_OCTAVE = 12;
   const PIANO_MAX_VOICES = 32;
-  const PIANO_MAX_MODES = 28;
   const PIANO_UNDAMPED_MIDI_THRESHOLD = 89;
-  const PIANO_SILENCE_THRESHOLD = 1e-6;
   const PIANO_HAMMER_SUBSTEPS = 8;
   const PIANO_PER_STRING_TENSION_N = 750.0;
   const PIANO_STEEL_LONGITUDINAL_SPEED = 5100.0;
   const PIANO_BRIDGE_OUTPUT_SCALE = 0.024;
+
+  // The cost of one sample of one note, in nanoseconds on the measured computer, which song loads count as
+  // floating-point operations. Evidence: docs/evidence/node-load/results.txt.
+  const PIANO_HAMMER_CONTACT_SECONDS = 0.0012;
+  const PIANO_MODE_FLOPS = 10;
+  const PIANO_HAMMER_READ_FLOPS = 2;
+  const PIANO_LONGITUDINAL_FLOPS = 20;
+  const PIANO_VOICE_FLOPS = 45;
+  const ACOUSTIC_GUITAR_FLOPS = 130;
+  const ELECTRIC_BASS_FLOPS = 65;
+  const ELECTRIC_LEAD_STRING_FLOPS = 60;
+  const ELECTRIC_LEAD_DISPERSION_FLOPS = 15;
+  const ELECTRIC_LEAD_VOICE_FLOPS = 40;
+  const SILENT_FRAMES_BEFORE_END = 512;
+  const STRING_SILENCE_THRESHOLD = 1e-6;
+  const PIANO_MIN_MODES = 4;
+  const PIANO_LONGITUDINAL_MODES = 10;
+  // What the piano calculates at each quality. Fewer modes give a duller tone. One polarization gives a note with one
+  // decay rate and no beating. A higher silence threshold ends a fading note sooner.
+  const PIANO_QUALITIES = {
+    high: { maxModes: 28, polarizationCount: 2, silenceThreshold: 1e-4 },
+    medium: { maxModes: 16, polarizationCount: 2, silenceThreshold: 1e-4 },
+    low: { maxModes: 8, polarizationCount: 1, silenceThreshold: 1e-3 },
+    minimal: { maxModes: 4, polarizationCount: 1, silenceThreshold: 1e-3 },
+  };
+  // The first polarization of a string decays fast and the second decays slowly. A string with one polarization
+  // decays at a rate between them, so that its note lasts about as long.
+  const PIANO_FIRST_DECAY_SCALE = 0.5;
+  const PIANO_SECOND_DECAY_SCALE = 1.15 / 0.78;
+  const PIANO_SINGLE_DECAY_SCALE = 0.8;
 
   function midiToHz(midiNote) {
     return FREQ_A4_HZ * Math.pow(2, (midiNote - MIDI_A4) / SEMITONES_PER_OCTAVE);
@@ -69,9 +96,71 @@ function defineDspWorkletProcessors() {
   //   1/2/3-string unison tension (750/1500/2250 N) and modal mass 0.5 * linearMass * stringLen.
   // - Bridge-force readout: stringTension * sum((partial * pi / stringLen) * modeDisp).
   // - Quadratic longitudinal phantom-partial coupling from sum((k*pi/L)^2 * modeDisp^2).
-  function createPianoVoice(sampleRate, midiNote, velocity, releaseSample, seed) {
+  // One direction of vibration of a string: the state of its modes, and their rotation and decay over one sample
+  // and over one hammer substep.
+  function createPianoPolarization(modeCount, hammerCoupling, bridgeWeight) {
+    const polarization = { hammerCoupling: hammerCoupling, bridgeWeight: bridgeWeight };
+    for (const name of ['disp', 'vel', 'cos', 'sinOverOmega', 'omegaSin', 'sustain', 'damped',
+      'subCos', 'subSinOverOmega', 'subOmegaSin', 'subSustain']) {
+      polarization[name] = new Float64Array(modeCount);
+    }
+    return polarization;
+  }
+
+  function setPianoMode(polarization, modeIndex, omega, sustainSeconds, damperSeconds, sampleDt, subDt) {
+    polarization.cos[modeIndex] = Math.cos(omega * sampleDt);
+    polarization.sinOverOmega[modeIndex] = Math.sin(omega * sampleDt) / omega;
+    polarization.omegaSin[modeIndex] = omega * Math.sin(omega * sampleDt);
+    polarization.sustain[modeIndex] = Math.exp(-sampleDt / sustainSeconds);
+    polarization.damped[modeIndex] = Math.exp(-sampleDt / damperSeconds);
+    polarization.subCos[modeIndex] = Math.cos(omega * subDt);
+    polarization.subSinOverOmega[modeIndex] = Math.sin(omega * subDt) / omega;
+    polarization.subOmegaSin[modeIndex] = omega * Math.sin(omega * subDt);
+    polarization.subSustain[modeIndex] = Math.exp(-subDt / sustainSeconds);
+  }
+
+  // Free-string evolution over one sample with exact exponential rotation.
+  function rotatePianoModes(polarization, decay, modeCount) {
+    const disp = polarization.disp;
+    const vel = polarization.vel;
+    const cos = polarization.cos;
+    const sinOverOmega = polarization.sinOverOmega;
+    const omegaSin = polarization.omegaSin;
+    for (let modeIdx = 0; modeIdx < modeCount; modeIdx++) {
+      const prevDisp = disp[modeIdx];
+      const prevVel = vel[modeIdx];
+      disp[modeIdx] = decay[modeIdx] * (cos[modeIdx] * prevDisp + sinOverOmega[modeIdx] * prevVel);
+      vel[modeIdx] = decay[modeIdx] * (cos[modeIdx] * prevVel - omegaSin[modeIdx] * prevDisp);
+    }
+  }
+
+  // Evolution over one hammer substep with exact rotation plus the hammer impulse.
+  function strikePianoModes(polarization, modeShape, forcePerMass, subDt, modeCount) {
+    const disp = polarization.disp;
+    const vel = polarization.vel;
+    const cos = polarization.subCos;
+    const sinOverOmega = polarization.subSinOverOmega;
+    const omegaSin = polarization.subOmegaSin;
+    const decay = polarization.subSustain;
+    const dispPerShape = forcePerMass * polarization.hammerCoupling * 0.5 * subDt * subDt;
+    const velPerShape = forcePerMass * polarization.hammerCoupling * subDt;
+    for (let modeIdx = 0; modeIdx < modeCount; modeIdx++) {
+      const prevDisp = disp[modeIdx];
+      const prevVel = vel[modeIdx];
+      const shapeVal = modeShape[modeIdx];
+      disp[modeIdx] = decay[modeIdx] * (cos[modeIdx] * prevDisp + sinOverOmega[modeIdx] * prevVel) + shapeVal * dispPerShape;
+      vel[modeIdx] = decay[modeIdx] * (cos[modeIdx] * prevVel - omegaSin[modeIdx] * prevDisp) + shapeVal * velPerShape;
+    }
+  }
+
+  function createPianoVoice(sampleRate, note, seed) {
+    const quality = PIANO_QUALITIES[note.quality];
+    if (!quality) {
+      throw new Error('Unknown bankPiano quality: ' + String(note.quality));
+    }
+    const midiNote = note.midiNote;
     const fundamentalHz = midiToHz(midiNote);
-    const clampedVel = clampValue(velocity, 0.02, 1.25);
+    const clampedVel = clampValue(note.velocity, 0.02, 1.25);
     const pitchNorm = clampValue((midiNote - 21) / 87, 0, 1);
     const inharmB = pianoInharmonicityB(midiNote);
     const nyquistLimit = sampleRate * 0.44;
@@ -84,7 +173,6 @@ function defineDspWorkletProcessors() {
     const waveSpeed = 2 * stringLen * fundamentalHz;
     const linearMass = stringTension / (waveSpeed * waveSpeed);
     const modalMass = 0.5 * linearMass * stringLen;
-    const invModalMass = 1.0 / modalMass;
 
     // Physical hammer parameters across C1 to C8 (Chaigne-Askenfelt / Bank-Sujbert).
     const hammerMass = 0.0050 * Math.pow(0.0018 / 0.0050, pitchNorm);
@@ -96,8 +184,8 @@ function defineDspWorkletProcessors() {
     const initHammerVel = 0.35 + 4.15 * Math.pow(clampedVel, 1.3);
 
     const targetModes = Math.min(
-      PIANO_MAX_MODES,
-      Math.max(4, Math.floor(nyquistLimit / fundamentalHz))
+      quality.maxModes,
+      Math.max(PIANO_MIN_MODES, Math.floor(nyquistLimit / fundamentalHz))
     );
 
     // Unison string detuning (1 wound string below A1, 2-3 strings above).
@@ -114,30 +202,13 @@ function defineDspWorkletProcessors() {
     const sampleDt = 1.0 / sampleRate;
     const subDt = sampleDt / PIANO_HAMMER_SUBSTEPS;
 
-    const dispPrim = new Float64Array(targetModes);
-    const velPrim = new Float64Array(targetModes);
-    const dispSec = new Float64Array(targetModes);
-    const velSec = new Float64Array(targetModes);
-
-    const omegaPrim = new Float64Array(targetModes);
-    const invOmegaPrim = new Float64Array(targetModes);
-    const cosPrim = new Float64Array(targetModes);
-    const sinPrim = new Float64Array(targetModes);
-    const subCosPrim = new Float64Array(targetModes);
-    const subSinPrim = new Float64Array(targetModes);
-    const rSustainPrim = new Float64Array(targetModes);
-    const rDampedPrim = new Float64Array(targetModes);
-    const subRPrim = new Float64Array(targetModes);
-
-    const omegaSec = new Float64Array(targetModes);
-    const invOmegaSec = new Float64Array(targetModes);
-    const cosSec = new Float64Array(targetModes);
-    const sinSec = new Float64Array(targetModes);
-    const subCosSec = new Float64Array(targetModes);
-    const subSinSec = new Float64Array(targetModes);
-    const rSustainSec = new Float64Array(targetModes);
-    const rDampedSec = new Float64Array(targetModes);
-    const subRSec = new Float64Array(targetModes);
+    // The hammer drives the second polarization weakly, and the bridge hears less of it.
+    const secondCoupling = hasUnison ? 0.38 : 0.22;
+    const secondBridgeWeight = hasUnison ? 0.42 : 0.25;
+    const isSingle = quality.polarizationCount === 1;
+    const first = createPianoPolarization(targetModes, 1, 0.65);
+    const second = isSingle ? null : createPianoPolarization(targetModes, secondCoupling, secondBridgeWeight);
+    const firstDecayScale = isSingle ? PIANO_SINGLE_DECAY_SCALE : PIANO_FIRST_DECAY_SCALE;
 
     const modeShape = new Float64Array(targetModes);
     const bridgeCoeff = new Float64Array(targetModes);
@@ -149,33 +220,14 @@ function defineDspWorkletProcessors() {
       if (modeHz >= nyquistLimit) {
         break;
       }
-      const wPrim = TWO_PI * modeHz;
-      const wSec = TWO_PI * modeHz * unisonDetuneRatio;
-
       const freqLoss = 1 + 0.038 * Math.pow(partial, 1.5) + 0.00007 * modeHz;
-      const tauPrim = Math.max(0.025, (baseDecaySec * 0.50) / freqLoss);
-      const tauSec = Math.max(0.04, (baseDecaySec * 1.15) / (freqLoss * 0.78));
       const tauDamp = Math.max(0.012, damperTimeSec / (1 + 0.16 * partial));
-
-      omegaPrim[activeModeCount] = wPrim;
-      invOmegaPrim[activeModeCount] = 1.0 / wPrim;
-      cosPrim[activeModeCount] = Math.cos(wPrim * sampleDt);
-      sinPrim[activeModeCount] = Math.sin(wPrim * sampleDt);
-      subCosPrim[activeModeCount] = Math.cos(wPrim * subDt);
-      subSinPrim[activeModeCount] = Math.sin(wPrim * subDt);
-      rSustainPrim[activeModeCount] = Math.exp(-sampleDt / tauPrim);
-      rDampedPrim[activeModeCount] = Math.exp(-sampleDt / tauDamp);
-      subRPrim[activeModeCount] = Math.exp(-subDt / tauPrim);
-
-      omegaSec[activeModeCount] = wSec;
-      invOmegaSec[activeModeCount] = 1.0 / wSec;
-      cosSec[activeModeCount] = Math.cos(wSec * sampleDt);
-      sinSec[activeModeCount] = Math.sin(wSec * sampleDt);
-      subCosSec[activeModeCount] = Math.cos(wSec * subDt);
-      subSinSec[activeModeCount] = Math.sin(wSec * subDt);
-      rSustainSec[activeModeCount] = Math.exp(-sampleDt / tauSec);
-      rDampedSec[activeModeCount] = Math.exp(-sampleDt / (tauDamp * 1.15));
-      subRSec[activeModeCount] = Math.exp(-subDt / tauSec);
+      setPianoMode(first, activeModeCount, TWO_PI * modeHz,
+        Math.max(0.025, baseDecaySec * firstDecayScale / freqLoss), tauDamp, sampleDt, subDt);
+      if (second) {
+        setPianoMode(second, activeModeCount, TWO_PI * modeHz * unisonDetuneRatio,
+          Math.max(0.04, baseDecaySec * PIANO_SECOND_DECAY_SCALE / freqLoss), tauDamp * 1.15, sampleDt, subDt);
+      }
 
       modeShape[activeModeCount] = Math.sin(Math.PI * partial * strikeRatio);
       const waveNum = (partial * Math.PI) / stringLen;
@@ -191,22 +243,19 @@ function defineDspWorkletProcessors() {
     const hasLongitudinal = midiNote < 76 && longHz < nyquistLimit;
     const longOmega = TWO_PI * Math.min(longHz, nyquistLimit * 0.9);
     const longTau = Math.max(0.05, baseDecaySec * 0.22);
-    const longCos = Math.cos(longOmega * sampleDt);
-    const longSin = Math.sin(longOmega * sampleDt);
-    const longR = Math.exp(-sampleDt / longTau);
     // Effective longitudinal stiffness scaling (E * S / 4) tuned for audible bass phantom partials.
     const longCoupling = hasLongitudinal ? (1.8e5 * (1 - clampValue((midiNote - 21) / 55, 0, 1))) : 0;
 
-    const prng = createPrng(seed);
-    const thumpFilterAlpha = clampValue((TWO_PI * (320 + 1600 * clampedVel)) / sampleRate, 0.02, 0.85);
+    // Stereo piano lid image: bass slightly left, treble slightly right.
+    const panPos = clampValue((midiNote - 60) / 36, -0.65, 0.65);
 
     return {
-      midiNote: midiNote,
       velocity: clampedVel,
-      releaseSample: releaseSample,
-      sampleDt: sampleDt,
+      releaseSample: note.releaseSample,
+      silenceThreshold: quality.silenceThreshold,
+      leftGain: Math.cos((panPos + 1) * Math.PI * 0.25),
+      rightGain: Math.sin((panPos + 1) * Math.PI * 0.25),
       subDt: subDt,
-      hammerMass: hammerMass,
       invHammerMass: 1.0 / hammerMass,
       hammerStiff: hammerStiff,
       feltExp: feltExp,
@@ -216,47 +265,28 @@ function defineDspWorkletProcessors() {
       hammerHasContacted: false,
       hammerSteps: 0,
       maxHammerSteps: Math.round(0.012 * sampleRate * PIANO_HAMMER_SUBSTEPS),
-      invModalMass: invModalMass,
-      hasUnison: hasUnison,
+      invModalMass: 1.0 / modalMass,
       modeCount: activeModeCount,
-      dispPrim: dispPrim,
-      velPrim: velPrim,
-      dispSec: dispSec,
-      velSec: velSec,
-      omegaPrim: omegaPrim,
-      invOmegaPrim: invOmegaPrim,
-      cosPrim: cosPrim,
-      sinPrim: sinPrim,
-      subCosPrim: subCosPrim,
-      subSinPrim: subSinPrim,
-      rSustainPrim: rSustainPrim,
-      rDampedPrim: rDampedPrim,
-      subRPrim: subRPrim,
-      omegaSec: omegaSec,
-      invOmegaSec: invOmegaSec,
-      cosSec: cosSec,
-      sinSec: sinSec,
-      subCosSec: subCosSec,
-      subSinSec: subSinSec,
-      rSustainSec: rSustainSec,
-      rDampedSec: rDampedSec,
-      subRSec: subRSec,
+      polarizations: second ? [first, second] : [first],
       modeShape: modeShape,
       bridgeCoeff: bridgeCoeff,
       slopeSq: slopeSq,
       hasLongitudinal: hasLongitudinal,
+      longitudinalModes: Math.min(PIANO_LONGITUDINAL_MODES, activeModeCount),
       longDisp: 0.0,
       longVel: 0.0,
       longOmega: longOmega,
-      longInvOmega: 1.0 / longOmega,
-      longCos: longCos,
-      longSin: longSin,
-      longR: longR,
+      longCos: Math.cos(longOmega * sampleDt),
+      longSinOverOmega: Math.sin(longOmega * sampleDt) / longOmega,
+      longOmegaSin: longOmega * Math.sin(longOmega * sampleDt),
+      longSustain: Math.exp(-sampleDt / longTau),
+      // The damper stops the longitudinal vibration together with the string.
+      longDamped: Math.exp(-sampleDt / damperTimeSec),
       longCoupling: longCoupling,
       prevTensionMod: 0.0,
       thumpState: 0.0,
-      thumpFilterAlpha: thumpFilterAlpha,
-      prng: prng,
+      thumpFilterAlpha: clampValue((TWO_PI * (320 + 1600 * clampedVel)) / sampleRate, 0.02, 0.85),
+      prng: createPrng(seed),
       silentFrames: 0,
     };
   }
@@ -295,31 +325,64 @@ function defineDspWorkletProcessors() {
     }
   }
 
+  // The sample at which a decaying note ends, from its level at the start and its decay rates in nepers per second.
+  function estimateEndSample(note, sampleRate, startLevel, silenceThreshold, heldRate, releasedRate) {
+    const decay = Math.log(Math.max(1, startLevel / silenceThreshold));
+    const heldSeconds = (note.releaseSample - note.startSample) / sampleRate;
+    const seconds = decay < heldSeconds * heldRate
+      ? decay / heldRate
+      : heldSeconds + (decay - heldSeconds * heldRate) / releasedRate;
+    return note.startSample + seconds * sampleRate + SILENT_FRAMES_BEFORE_END;
+  }
+
   class BankModalPianoProcessor extends InstrumentProcessor {
+    static maxVoices = PIANO_MAX_VOICES;
+    static qualities = Object.keys(PIANO_QUALITIES);
+
+    // The start levels fit the note lengths of this model at 48 kHz within about 1 s (2026-12-17).
+    static estimateVoice(note, sampleRate) {
+      const voice = createPianoVoice(sampleRate, note, 1);
+      const slowest = voice.polarizations[voice.polarizations.length - 1];
+      const stringEnd = estimateEndSample(note, sampleRate, 0.1 * voice.velocity, voice.silenceThreshold,
+        -Math.log(slowest.sustain[0]) * sampleRate, -Math.log(slowest.damped[0]) * sampleRate);
+      const longEnd = voice.hasLongitudinal
+        ? estimateEndSample(note, sampleRate, 0.002 * voice.velocity * voice.velocity, voice.silenceThreshold,
+          -Math.log(voice.longSustain) * sampleRate, -Math.log(voice.longDamped) * sampleRate)
+        : 0;
+      const modeFlops = PIANO_MODE_FLOPS * voice.polarizations.length;
+      const voiceFlops = PIANO_VOICE_FLOPS + (voice.hasLongitudinal ? PIANO_LONGITUDINAL_FLOPS : 0);
+      return {
+        startSample: note.startSample,
+        endSample: Math.max(stringEnd, longEnd),
+        flopsPerSample: modeFlops * voice.modeCount + voiceFlops,
+        attackSeconds: PIANO_HAMMER_CONTACT_SECONDS,
+        attackFlopsPerSample: PIANO_HAMMER_SUBSTEPS * (modeFlops + PIANO_HAMMER_READ_FLOPS) * voice.modeCount + voiceFlops,
+      };
+    }
+
     spawnVoice(evt) {
       if (this.activeVoices.length >= PIANO_MAX_VOICES) {
         this.activeVoices.shift();
       }
       const seed = (Math.round(evt.midiNote * 131) ^ (evt.startSample * 2654435761) ^ (this.eventCounter * 97)) >>> 0;
       this.eventCounter += 1;
-      const voice = createPianoVoice(sampleRate, evt.midiNote, evt.velocity, evt.releaseSample, seed);
-      this.activeVoices.push(voice);
+      this.activeVoices.push(createPianoVoice(sampleRate, evt, seed));
     }
 
     stepVoice(voice, isDamped) {
       const modeCount = voice.modeCount;
+      const polarizations = voice.polarizations;
+      const firstDisp = polarizations[0].disp;
       let hammerThump = 0.0;
 
       if (voice.hammerActive) {
         const subDt = voice.subDt;
-        const halfSubDtSq = 0.5 * subDt * subDt;
-        const secCouple = voice.hasUnison ? 0.38 : 0.22;
 
         for (let subIdx = 0; subIdx < PIANO_HAMMER_SUBSTEPS; subIdx++) {
           // Compute string displacement at the hammer strike point from all active modes.
           let stringDisp = 0.0;
           for (let modeIdx = 0; modeIdx < modeCount; modeIdx++) {
-            stringDisp += voice.modeShape[modeIdx] * voice.dispPrim[modeIdx];
+            stringDisp += voice.modeShape[modeIdx] * firstDisp[modeIdx];
           }
 
           const compression = voice.hammerDisp - stringDisp;
@@ -341,32 +404,8 @@ function defineDspWorkletProcessors() {
             hammerThump = voice.thumpState * Math.min(1.0, hammerForce * 0.008) * 0.055;
           }
 
-          // Update all transverse modes over subDt with exact rotation plus hammer impulse.
-          const forcePerMass = hammerForce * voice.invModalMass;
-          for (let modeIdx = 0; modeIdx < modeCount; modeIdx++) {
-            const shapeVal = voice.modeShape[modeIdx];
-            const accelPrim = forcePerMass * shapeVal;
-
-            const decPrim = voice.subRPrim[modeIdx];
-            const cosP = voice.subCosPrim[modeIdx];
-            const sinP = voice.subSinPrim[modeIdx];
-            const omPrim = voice.omegaPrim[modeIdx];
-            const invOmPrim = voice.invOmegaPrim[modeIdx];
-            const prevDP = voice.dispPrim[modeIdx];
-            const prevVP = voice.velPrim[modeIdx];
-            voice.dispPrim[modeIdx] = decPrim * (cosP * prevDP + sinP * invOmPrim * prevVP) + accelPrim * halfSubDtSq;
-            voice.velPrim[modeIdx] = decPrim * (-omPrim * sinP * prevDP + cosP * prevVP) + accelPrim * subDt;
-
-            const accelSec = accelPrim * secCouple;
-            const decSec = voice.subRSec[modeIdx];
-            const cosS = voice.subCosSec[modeIdx];
-            const sinS = voice.subSinSec[modeIdx];
-            const omSec = voice.omegaSec[modeIdx];
-            const invOmSec = voice.invOmegaSec[modeIdx];
-            const prevDS = voice.dispSec[modeIdx];
-            const prevVS = voice.velSec[modeIdx];
-            voice.dispSec[modeIdx] = decSec * (cosS * prevDS + sinS * invOmSec * prevVS) + accelSec * halfSubDtSq;
-            voice.velSec[modeIdx] = decSec * (-omSec * sinS * prevDS + cosS * prevVS) + accelSec * subDt;
+          for (let polIdx = 0; polIdx < polarizations.length; polIdx++) {
+            strikePianoModes(polarizations[polIdx], voice.modeShape, hammerForce * voice.invModalMass, subDt, modeCount);
           }
 
           if ((voice.hammerHasContacted && compression <= 0.0 && voice.hammerVel < 0.0) || voice.hammerSteps >= voice.maxHammerSteps) {
@@ -375,56 +414,38 @@ function defineDspWorkletProcessors() {
           }
         }
       } else {
-        // Free-string evolution at 1x sampleRate with exact exponential rotation.
-        const rArrPrim = isDamped ? voice.rDampedPrim : voice.rSustainPrim;
-        const rArrSec = isDamped ? voice.rDampedSec : voice.rSustainSec;
-        for (let modeIdx = 0; modeIdx < modeCount; modeIdx++) {
-          const decPrim = rArrPrim[modeIdx];
-          const cosP = voice.cosPrim[modeIdx];
-          const sinP = voice.sinPrim[modeIdx];
-          const omPrim = voice.omegaPrim[modeIdx];
-          const invOmPrim = voice.invOmegaPrim[modeIdx];
-          const prevDP = voice.dispPrim[modeIdx];
-          const prevVP = voice.velPrim[modeIdx];
-          voice.dispPrim[modeIdx] = decPrim * (cosP * prevDP + sinP * invOmPrim * prevVP);
-          voice.velPrim[modeIdx] = decPrim * (-omPrim * sinP * prevDP + cosP * prevVP);
-
-          const decSec = rArrSec[modeIdx];
-          const cosS = voice.cosSec[modeIdx];
-          const sinS = voice.sinSec[modeIdx];
-          const omSec = voice.omegaSec[modeIdx];
-          const invOmSec = voice.invOmegaSec[modeIdx];
-          const prevDS = voice.dispSec[modeIdx];
-          const prevVS = voice.velSec[modeIdx];
-          voice.dispSec[modeIdx] = decSec * (cosS * prevDS + sinS * invOmSec * prevVS);
-          voice.velSec[modeIdx] = decSec * (-omSec * sinS * prevDS + cosS * prevVS);
+        for (let polIdx = 0; polIdx < polarizations.length; polIdx++) {
+          const polarization = polarizations[polIdx];
+          rotatePianoModes(polarization, isDamped ? polarization.damped : polarization.sustain, modeCount);
         }
       }
 
       // Transverse bridge force readout plus quadratic longitudinal tension modulation.
       let bridgeForce = 0.0;
-      let tensionMod = 0.0;
-      const secBridgeWeight = voice.hasUnison ? 0.42 : 0.25;
-      for (let modeIdx = 0; modeIdx < modeCount; modeIdx++) {
-        const dispP = voice.dispPrim[modeIdx];
-        const dispS = voice.dispSec[modeIdx];
-        bridgeForce += voice.bridgeCoeff[modeIdx] * (dispP * 0.65 + dispS * secBridgeWeight);
-        if (voice.hasLongitudinal && modeIdx < 10) {
-          tensionMod += voice.slopeSq[modeIdx] * dispP * dispP;
+      for (let polIdx = 0; polIdx < polarizations.length; polIdx++) {
+        const disp = polarizations[polIdx].disp;
+        let polarizationForce = 0.0;
+        for (let modeIdx = 0; modeIdx < modeCount; modeIdx++) {
+          polarizationForce += voice.bridgeCoeff[modeIdx] * disp[modeIdx];
         }
+        bridgeForce += polarizationForce * polarizations[polIdx].bridgeWeight;
       }
 
       let longForce = 0.0;
       if (voice.hasLongitudinal) {
+        let tensionMod = 0.0;
+        for (let modeIdx = 0; modeIdx < voice.longitudinalModes; modeIdx++) {
+          tensionMod += voice.slopeSq[modeIdx] * firstDisp[modeIdx] * firstDisp[modeIdx];
+        }
         // Highpass the quadratic tension modulation (derivative removes DC offset)
         // to drive both forced phantom partials and the longitudinal string mode.
-        const deltaMod = tensionMod - voice.prevTensionMod;
+        const longDrive = (tensionMod - voice.prevTensionMod) * voice.longCoupling;
         voice.prevTensionMod = tensionMod;
-        const longDrive = deltaMod * voice.longCoupling;
-        const prevLD = voice.longDisp;
-        const prevLV = voice.longVel;
-        voice.longDisp = voice.longR * (voice.longCos * prevLD + voice.longSin * voice.longInvOmega * prevLV);
-        voice.longVel = voice.longR * (-voice.longOmega * voice.longSin * prevLD + voice.longCos * prevLV) + longDrive;
+        const longDecay = isDamped ? voice.longDamped : voice.longSustain;
+        const prevDisp = voice.longDisp;
+        const prevVel = voice.longVel;
+        voice.longDisp = longDecay * (voice.longCos * prevDisp + voice.longSinOverOmega * prevVel);
+        voice.longVel = longDecay * (voice.longCos * prevVel - voice.longOmegaSin * prevDisp) + longDrive;
         longForce = longDrive * 0.45 + voice.longDisp * voice.longOmega * 0.18;
       }
 
@@ -482,17 +503,11 @@ function defineDspWorkletProcessors() {
 
         for (let voiceIdx = 0; voiceIdx < this.activeVoices.length; voiceIdx++) {
           const voice = this.activeVoices[voiceIdx];
-          const isDamped = absFrame >= voice.releaseSample;
-          const voiceSample = this.stepVoice(voice, isDamped);
+          const voiceSample = this.stepVoice(voice, absFrame >= voice.releaseSample);
+          mixLeft += voiceSample * voice.leftGain;
+          mixRight += voiceSample * voice.rightGain;
 
-          // Stereo piano lid image: bass slightly left, treble slightly right.
-          const panPos = clampValue((voice.midiNote - 60) / 36, -0.65, 0.65);
-          const leftGain = Math.cos((panPos + 1) * Math.PI * 0.25);
-          const rightGain = Math.sin((panPos + 1) * Math.PI * 0.25);
-          mixLeft += voiceSample * leftGain;
-          mixRight += voiceSample * rightGain;
-
-          if (!voice.hammerActive && Math.abs(voiceSample) < PIANO_SILENCE_THRESHOLD) {
+          if (!voice.hammerActive && Math.abs(voiceSample) < voice.silenceThreshold) {
             voice.silentFrames += 1;
           } else {
             voice.silentFrames = 0;
@@ -508,7 +523,7 @@ function defineDspWorkletProcessors() {
       if (this.activeVoices.length > 0) {
         let writeVoice = 0;
         for (let voiceIdx = 0; voiceIdx < this.activeVoices.length; voiceIdx++) {
-          if (this.activeVoices[voiceIdx].silentFrames < 512) {
+          if (this.activeVoices[voiceIdx].silentFrames < SILENT_FRAMES_BEFORE_END) {
             this.activeVoices[writeVoice] = this.activeVoices[voiceIdx];
             writeVoice += 1;
           }
@@ -530,7 +545,6 @@ function defineDspWorkletProcessors() {
   // ============================================================================
 
   const GUITAR_MAX_VOICES = 16;
-  const GUITAR_SILENCE_THRESHOLD = 1e-6;
 
   function createGuitarStringLine(sampleRate, freqHz, dampingBase, lossBrightness) {
     // First-order loop lowpass has ~0.5 * (1 - lossBrightness) sample phase delay at DC.
@@ -634,6 +648,19 @@ function defineDspWorkletProcessors() {
   }
 
   class WaveguideAcousticGuitarProcessor extends InstrumentProcessor {
+    static maxVoices = GUITAR_MAX_VOICES;
+
+    static estimateVoice(note, sampleRate) {
+      const voice = createGuitarVoice(sampleRate, note.midiNote, note.velocity, note.releaseSample, 0.19, 1);
+      const periodsPerSecond = sampleRate / (voice.secLine.intDelay + 1);
+      return {
+        startSample: note.startSample,
+        endSample: estimateEndSample(note, sampleRate, 0.05 * note.velocity, STRING_SILENCE_THRESHOLD,
+          -Math.log(voice.secLine.dampingSustain) * periodsPerSecond, -Math.log(voice.secLine.dampingMuted) * periodsPerSecond),
+        flopsPerSample: ACOUSTIC_GUITAR_FLOPS,
+      };
+    }
+
     spawnVoice(evt) {
       if (this.activeVoices.length >= GUITAR_MAX_VOICES) {
         this.activeVoices.shift();
@@ -717,7 +744,7 @@ function defineDspWorkletProcessors() {
           mixLeft += cleanVal * leftGain;
           mixRight += cleanVal * rightGain;
 
-          if (voice.excIdx >= voice.excitationBuf.length && Math.abs(cleanVal) < GUITAR_SILENCE_THRESHOLD) {
+          if (voice.excIdx >= voice.excitationBuf.length && Math.abs(cleanVal) < STRING_SILENCE_THRESHOLD) {
             voice.silentFrames += 1;
           } else {
             voice.silentFrames = 0;
@@ -733,7 +760,7 @@ function defineDspWorkletProcessors() {
       if (this.activeVoices.length > 0) {
         let writeVoice = 0;
         for (let voiceIdx = 0; voiceIdx < this.activeVoices.length; voiceIdx++) {
-          if (this.activeVoices[voiceIdx].silentFrames < 512) {
+          if (this.activeVoices[voiceIdx].silentFrames < SILENT_FRAMES_BEFORE_END) {
             this.activeVoices[writeVoice] = this.activeVoices[voiceIdx];
             writeVoice += 1;
           }
@@ -921,6 +948,19 @@ function defineDspWorkletProcessors() {
   }
 
   class WaveguideElectricBassProcessor extends InstrumentProcessor {
+    static maxVoices = BASS_MAX_VOICES;
+
+    static estimateVoice(note, sampleRate) {
+      const voice = createBassVoice(sampleRate, note.midiNote, note.velocity, note.releaseSample, 0.24, note.style || 'finger', 1);
+      const periodsPerSecond = sampleRate / (voice.secLine.intDelay + 1);
+      return {
+        startSample: note.startSample,
+        endSample: estimateEndSample(note, sampleRate, 0.25 * note.velocity, STRING_SILENCE_THRESHOLD,
+          -Math.log(voice.secLine.dampingSustain) * periodsPerSecond, -Math.log(voice.secLine.dampingMuted) * periodsPerSecond),
+        flopsPerSample: ELECTRIC_BASS_FLOPS,
+      };
+    }
+
     spawnVoice(evt) {
       if (this.activeVoices.length >= BASS_MAX_VOICES) {
         this.activeVoices.shift();
@@ -1010,7 +1050,7 @@ function defineDspWorkletProcessors() {
           voice.dcPrevOut = cleanVal;
 
           mixVal += cleanVal;
-          if (voice.transIdx >= voice.transientBuf.length && Math.abs(cleanVal) < GUITAR_SILENCE_THRESHOLD) {
+          if (voice.transIdx >= voice.transientBuf.length && Math.abs(cleanVal) < STRING_SILENCE_THRESHOLD) {
             voice.silentFrames += 1;
           } else {
             voice.silentFrames = 0;
@@ -1027,7 +1067,7 @@ function defineDspWorkletProcessors() {
       if (this.activeVoices.length > 0) {
         let writeVoice = 0;
         for (let voiceIdx = 0; voiceIdx < this.activeVoices.length; voiceIdx++) {
-          if (this.activeVoices[voiceIdx].silentFrames < 512) {
+          if (this.activeVoices[voiceIdx].silentFrames < SILENT_FRAMES_BEFORE_END) {
             this.activeVoices[writeVoice] = this.activeVoices[voiceIdx];
             writeVoice += 1;
           }
@@ -1062,6 +1102,18 @@ function defineDspWorkletProcessors() {
     return pulse;
   }
   const PICK_PULSE = leadPulse();
+  const LEAD_MAX_VOICES = 12;
+  const LEAD_MUTE_SECONDS = .066;
+  // The pitch and damping of a note change slowly, so the model calculates them once per this many samples.
+  const LEAD_CONTROL_SAMPLES = 16;
+  // What the electric guitar calculates at each quality. The second polarization adds a slow beating to a note, and
+  // dispersion gives the high partials of a stiff string their sharper pitch.
+  const LEAD_QUALITIES = {
+    high: { polarizationCount: 2, isDispersive: true },
+    medium: { polarizationCount: 1, isDispersive: true },
+    low: { polarizationCount: 1, isDispersive: false },
+  };
+  const LEAD_EXCITATION_FLOOR = 1e-9;
   const LEAD_OPEN_STRINGS = [40, 45, 50, 55, 59, 64];
 
   // Second-order Thiran allpass. Each section has its own two state values.
@@ -1088,11 +1140,11 @@ function defineDspWorkletProcessors() {
   // Figs. 14 and 16. The reflected path includes fractional tuning, dispersion,
   // and (for the pickup) the frequency-dependent loss across its aperture.
   class LeadComb {
-    constructor(delay, pole) {
+    constructor(delay, pole, isDispersive) {
       this.pole = pole;
       this.lp = 0;
       const available = Math.max(3.2, delay - pole / (1 - pole));
-      this.dispersion = new LeadDispersion(Math.min(available - 1.2, Math.max(2, 4.6 * sampleRate / 44100)), 1);
+      this.dispersion = new LeadDispersion(Math.min(available - 1.2, Math.max(2, 4.6 * sampleRate / 44100)), isDispersive ? 1 : 0);
       const rest = available - this.dispersion.delay;
       const integer = Math.max(1, Math.floor(rest - .2));
       this.buffer = new Float64Array(integer);
@@ -1113,9 +1165,13 @@ function defineDspWorkletProcessors() {
     }
   }
 
+  function leadDispersionStages(frequency) {
+    return frequency > 330 ? 4 : 1;
+  }
+
   class LeadString {
-    constructor(frequency, minPeriod, maxPeriod) {
-      const stages = frequency > 330 ? 4 : 1;
+    constructor(frequency, minPeriod, maxPeriod, isDispersive) {
+      const stages = isDispersive ? leadDispersionStages(frequency) : 0;
       const delay = Math.max(2, Math.min(minPeriod * .56 / stages, 4.25 * sampleRate / 44100));
       this.dispersion = new LeadDispersion(delay, stages);
       this.pole = clampValue(.034 * (sampleRate / 44100) ** 2 * (440 / frequency) ** 1.5, .008, .35);
@@ -1148,16 +1204,21 @@ function defineDspWorkletProcessors() {
 
   class LeadVoice {
     constructor(event) {
+      const quality = LEAD_QUALITIES[event.quality];
+      if (!quality) {
+        throw new Error('Unknown electricLead quality: ' + String(event.quality));
+      }
       const velocity = clampValue(event.velocity, 0, 1);
       this.force = Math.min(1, velocity / .4);
+      this.pickBendCents = 8 * this.force ** 2;
       this.random = createPrng((event.startSample ^ Math.round(event.midiNote * 1e5)) + 317);
       const hz = clampValue(midiToHz(event.midiNote), 55, sampleRate / 24);
       const toHz = clampValue(midiToHz(event.bendTo ?? event.midiNote), 55, sampleRate / 24);
       const period = sampleRate / hz;
       const shortest = sampleRate / Math.max(hz, toHz);
       const longest = sampleRate / Math.min(hz, toHz);
-      this.vertical = new LeadString(hz, shortest, longest);
-      this.horizontal = new LeadString(hz, shortest, longest);
+      this.vertical = new LeadString(hz, shortest, longest, quality.isDispersive);
+      this.horizontal = quality.polarizationCount === 2 ? new LeadString(hz, shortest, longest, quality.isDispersive) : null;
       this.beating = hz / (hz + .36 + .09 * this.random());
       this.period = period;
       this.bend = Math.log(hz / toHz);
@@ -1166,20 +1227,30 @@ function defineDspWorkletProcessors() {
       this.rate = 4.95 + .46 * this.random();
       this.start = event.startSample;
       this.release = event.releaseSample;
-      this.end = this.release + Math.ceil(.066 * sampleRate);
+      this.end = this.release + Math.ceil(LEAD_MUTE_SECONDS * sampleRate);
+      // Finding (Edge 159, 2026-12-17): a read of the worklet's global sampleRate or currentFrame for every sample is slow, so
+      // the voice keeps its own copies. Evidence: docs/evidence/node-load/results.txt.
+      this.sampleRate = sampleRate;
+      this.muteFadePerSample = 1 / (LEAD_MUTE_SECONDS * sampleRate);
       this.level = velocity;
       this.noiseFrames = Math.round((.023 + .003 * this.random()) * sampleRate);
       this.noiseAlpha = 1 - Math.exp(-TWO_PI * Math.min(5200, 6 * hz) / sampleRate);
       this.noise = 0;
       this.pulse = 0;
       this.pulseAlpha = 1 - (.63 * (1 - this.force)) ** (44100 / sampleRate);
-      this.pick = new LeadComb(period * clampValue((event.pluckPos ?? .2) + .012 * this.random(), .07, .46), 0);
+      this.pick = new LeadComb(period * clampValue((event.pluckPos ?? .2) + .012 * this.random(), .07, .46), 0, quality.isDispersive);
       // Assume twelfth position, crossing to high E above fret 17 on the B
       // string. The pickup stays put as the fretted length changes.
       let string = 0;
       while (string < 5 && event.midiNote >= LEAD_OPEN_STRINGS[string + 1] + (string === 4 ? 13 : 12)) string++;
       const pickup = (event.pickupPos ?? .10) * hz / midiToHz(LEAD_OPEN_STRINGS[string]);
-      this.pickup = new LeadComb(period * clampValue(pickup, .05, .45), .65 ** (44100 / sampleRate));
+      this.pickup = new LeadComb(period * clampValue(pickup, .05, .45), .65 ** (44100 / sampleRate), quality.isDispersive);
+      this.pulseEnd = this.start + this.noiseFrames + Math.ceil(period);
+      this.isExcited = true;
+      this.controlCountdown = 0;
+      this.livePeriod = this.periodAt(this.start);
+      this.periodStep = 0;
+      this.gain = 0;
     }
 
     excite(frame) {
@@ -1196,28 +1267,69 @@ function defineDspWorkletProcessors() {
       return this.pulse;
     }
 
-    tick(frame) {
-      const age = Math.max(0, (frame - this.start - this.noiseFrames) / sampleRate);
+    // The loop period at a frame: the bend, the pitch rise of a hard pick stroke, and the vibrato.
+    periodAt(frame) {
+      const age = Math.max(0, (frame - this.start - this.noiseFrames) / this.sampleRate);
       const fraction = Math.min(1, age / this.bendTime);
       const bend = fraction * fraction * (3 - 2 * fraction);
       const hand = Math.max(0, age - .22);
       const vibrato = this.vibrato * Math.min(1, hand / .37)
         * Math.sin(TWO_PI * this.rate * hand + .31 * Math.sin(8 * hand));
-      const cents = 8 * this.force ** 2 * Math.exp(-age * 32) + vibrato;
-      const period = this.period * Math.exp(this.bend * bend - cents * Math.LN2 / 1200);
-      // Eqs. 2 and 5. Damping relaxes after the initial pluck. Muting cuts
-      // feedback at the fret and fades the last reflected waves.
+      const cents = this.pickBendCents * Math.exp(-age * 32) + vibrato;
+      return this.period * Math.exp(this.bend * bend - cents * Math.LN2 / 1200);
+    }
+
+    // Eqs. 2 and 5. Damping relaxes after the initial pluck. Muting cuts
+    // feedback at the fret and fades the last reflected waves.
+    gainAt(frame, period) {
+      const age = Math.max(0, (frame - this.start - this.noiseFrames) / this.sampleRate);
       const t60 = 10 - (4 + 2 * this.force) * Math.exp(-age / .68);
-      const mute = Math.max(0, (frame - this.release) / sampleRate);
-      const gain = Math.exp(-Math.LN10 * 3 * period / sampleRate * (mute ? 18 : 1 / t60));
-      const input = this.pick.tick(this.excite(frame));
-      const v = this.vertical.tick(input, period, gain);
-      const h = this.horizontal.tick(input, period * this.beating, gain);
-      return this.pickup.tick(v + .1 * h) * this.level * Math.max(0, 1 - mute / .066);
+      return Math.exp(-Math.LN10 * 3 * period / this.sampleRate * (frame > this.release ? 18 : 1 / t60));
+    }
+
+    tick(frame) {
+      // A control step also starts at the release, so that the muting starts on its exact sample.
+      if (this.controlCountdown === 0 || frame === this.release + 1) {
+        this.controlCountdown = LEAD_CONTROL_SAMPLES;
+        this.periodStep = (this.periodAt(frame + LEAD_CONTROL_SAMPLES) - this.livePeriod) / LEAD_CONTROL_SAMPLES;
+        this.gain = this.gainAt(frame, this.livePeriod);
+      }
+      this.controlCountdown -= 1;
+      const period = this.livePeriod;
+      this.livePeriod += this.periodStep;
+      let input = 0;
+      if (this.isExcited) {
+        input = this.pick.tick(this.excite(frame));
+        // Finding (Node 26, 2026-12-17): after the pick pulse, the filters of the pick comb of note 57 stayed at
+        // 5e-324 and never reached zero, and the processor then calculated that note at half the speed of note 76.
+        this.isExcited = frame < this.pulseEnd || Math.abs(input) > LEAD_EXCITATION_FLOOR;
+      }
+      let string = this.vertical.tick(input, period, this.gain);
+      if (this.horizontal) {
+        string += .1 * this.horizontal.tick(input, period * this.beating, this.gain);
+      }
+      const fade = frame > this.release ? Math.max(0, 1 - (frame - this.release) * this.muteFadePerSample) : 1;
+      return this.pickup.tick(string) * this.level * fade;
     }
   }
 
   class ElectricLeadProcessor extends InstrumentProcessor {
+    static maxVoices = LEAD_MAX_VOICES;
+    static qualities = Object.keys(LEAD_QUALITIES);
+
+    static estimateVoice(note, sampleRate) {
+      const quality = LEAD_QUALITIES[note.quality];
+      if (!quality) {
+        throw new Error('Unknown electricLead quality: ' + String(note.quality));
+      }
+      return {
+        startSample: note.startSample,
+        endSample: note.releaseSample + LEAD_MUTE_SECONDS * sampleRate,
+        flopsPerSample: ELECTRIC_LEAD_STRING_FLOPS * quality.polarizationCount
+          + (quality.isDispersive ? ELECTRIC_LEAD_DISPERSION_FLOPS : 0) + ELECTRIC_LEAD_VOICE_FLOPS,
+      };
+    }
+
     enqueue(event) {
       const voice = new LeadVoice(event);
       let i = this.pendingEvents.length;
@@ -1228,14 +1340,15 @@ function defineDspWorkletProcessors() {
     process(inputs, outputs) {
       const [left, right] = outputs[0];
       if (!left) return this.keepAlive();
+      const blockStart = currentFrame;
       const next = this.pendingEvents[0];
-      if (!this.activeVoices.length && (!next || next.start >= currentFrame + left.length)) {
+      if (!this.activeVoices.length && (!next || next.start >= blockStart + left.length)) {
         return this.keepAlive();
       }
       for (let i = 0; i < left.length; i++) {
-        const frame = currentFrame + i;
+        const frame = blockStart + i;
         while (this.pendingEvents.length && this.pendingEvents[0].start <= frame) {
-          if (this.activeVoices.length >= 12) this.activeVoices.shift();
+          if (this.activeVoices.length >= LEAD_MAX_VOICES) this.activeVoices.shift();
           this.activeVoices.push(this.pendingEvents.shift());
         }
         let mix = 0;
@@ -1259,7 +1372,10 @@ function defineDspWorkletProcessors() {
 }
 
 if (typeof registerProcessor === 'function') {
-  defineDspWorkletProcessors();
+  defineDspWorkletProcessors(AudioWorkletProcessor, registerProcessor);
 } else {
-  globalThis.defineDspWorkletProcessors = defineDspWorkletProcessors;
+  globalThis.DSP_WORKLET_MODELS = {};
+  defineDspWorkletProcessors(class {}, function (name, model) {
+    globalThis.DSP_WORKLET_MODELS[name] = model;
+  });
 }
