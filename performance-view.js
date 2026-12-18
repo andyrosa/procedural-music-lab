@@ -51,10 +51,12 @@
   const FOREARM = 0.31;
   const THIGH = 0.47;
   const SHIN = 0.47;
+  const TOE_LENGTH = 0.13;
   const TORSO = 0.5;
   const SHOULDER_HALF_WIDTH = 0.17;
   const STANDING_HIP_Y = 0.93;
   const SEATED_HIP_Y = 0.55;
+  const GRAND_CASE_FRONT_Z = 0.46;
   const STICK_LENGTH = 0.34;
   // Hands that play a horizontal surface are above it, so they sort in front of it although it is nearer to the audience.
   const ARM_BIAS_OVER_SURFACE = 0.4;
@@ -544,7 +546,7 @@
 
   function keyboardLayout(performer, notes) {
     if (performer.kind === 'piano') {
-      return { lowMidi: 21, highMidi: 108, halfWidth: 0.62, surfaceY: 0.74, nearZ: 0.3, farZ: 0.46 };
+      return { lowMidi: 21, highMidi: 108, halfWidth: 0.62, surfaceY: 0.74, nearZ: 0.3, farZ: GRAND_CASE_FRONT_Z };
     }
     const center = medianMidi(notes);
     if (performer.kind === 'mallet') {
@@ -948,6 +950,24 @@
       return stack;
     }
 
+    // Returns a group for the things beyond a wall, such as the case of a grand piano beyond its keyboard. Its items
+    // sort among themselves by depth. The whole group is drawn before every other item when the camera is on the near
+    // side of the wall, and after every other item when the camera is beyond the wall. Sorting the case by depth
+    // fails, because its center is far from the wall that hides the pianist's hands. nearNormal points from the wall
+    // to its near side.
+    function createFarSide(wallPoint, nearNormal) {
+      const farSide = createGroup(performer, camera);
+      const fromWall = subtract(camera.position, toWorld(performer, wallPoint));
+      const isCameraNear = dot(fromWall, rotateToWorld(performer, nearNormal)) > 0;
+      items.push({
+        sortDepth: isCameraNear ? Infinity : -Infinity,
+        depth: 0,
+        projected: [],
+        draw: function (context) { farSide.render(context); },
+      });
+      return farSide;
+    }
+
     function drawItems(context, orderedItems) {
       orderedItems.forEach(function (item) { item.draw(context, item.projected, item.depth); });
     }
@@ -968,6 +988,7 @@
       ball: ball,
       prism: prism,
       createStack: createStack,
+      createFarSide: createFarSide,
       renderInOrder: renderInOrder,
       render: render,
       depth: camera.depthOf(toWorld(performer, [0, 0.9, 0.2])),
@@ -1066,7 +1087,7 @@
       const arm = bendLimb(shoulder, pose.hands[sideIndex], UPPER_ARM, FOREARM, [side * 0.7, -0.6, -0.5]);
       armGroup.line([add(neck, [0, -0.02, 0]), shoulder, arm.joint, arm.end], LIMB_WIDTH, skinColor, COLOR_OUTLINE, pose.armBias);
       const leg = bendLimb(pose.hip, pose.feet[sideIndex], THIGH, SHIN, [side * 0.25, 0.3, 1]);
-      group.line([pose.hip, leg.joint, leg.end, add(leg.end, [side * 0.03, -0.02, 0.13])], LIMB_WIDTH, skinColor, COLOR_OUTLINE, 0);
+      group.line([pose.hip, leg.joint, leg.end, add(leg.end, [side * 0.03, -0.02, TOE_LENGTH])], LIMB_WIDTH, skinColor, COLOR_OUTLINE, 0);
     });
     return { face: faceCenter, neck: neck };
   }
@@ -1272,15 +1293,16 @@
   }
 
   function drawGrandPiano(group, performer) {
-    const outline = [[-0.7, 0.46], [-0.66, 1.0], [-0.36, 1.18], [-0.02, 1.38], [0.2, 1.72], [0.44, 1.95], [0.7, 1.9], [0.7, 0.46]];
+    const outline = [[-0.7, GRAND_CASE_FRONT_Z], [-0.66, 1.0], [-0.36, 1.18], [-0.02, 1.38], [0.2, 1.72], [0.44, 1.95], [0.7, 1.9], [0.7, GRAND_CASE_FRONT_Z]];
     const top = outline.map(function (point) { return [point[0], 0.98, point[1]]; });
     const bottom = outline.map(function (point) { return [point[0], 0.68, point[1]]; });
-    group.prism(top, bottom, COLOR_DARK_PART, mixColor(COLOR_WOOD, COLOR_CYMBAL, 0.3), 0);
-    group.polygon([[0.7, 0.99, 0.5], [0.7, 0.99, 1.9], [0.0, 1.75, 1.75], [0.0, 1.75, 0.55]], mixColor(performer.color, COLOR_OUTLINE, 0.25), 0);
-    group.line([[-0.3, 0.98, 1.1], [0.0, 1.75, 1.1]], 0.02, COLOR_METAL, null, 0);
-    drawBox(group, [-0.7, 0.64, 0.28], [0.7, 0.735, 0.5], COLOR_DARK_PART, COLOR_DARK_PART, 0);
+    const beyondKeyboard = group.createFarSide([0, 0, GRAND_CASE_FRONT_Z], [0, 0, -1]);
+    beyondKeyboard.prism(top, bottom, COLOR_DARK_PART, mixColor(COLOR_WOOD, COLOR_CYMBAL, 0.3), 0);
+    beyondKeyboard.polygon([[0.7, 0.99, 0.5], [0.7, 0.99, 1.9], [0.0, 1.75, 1.75], [0.0, 1.75, 0.55]], mixColor(performer.color, COLOR_OUTLINE, 0.25), 0);
+    beyondKeyboard.line([[-0.3, 0.98, 1.1], [0.0, 1.75, 1.1]], 0.02, COLOR_METAL, null, 0);
+    drawBox(group, [-0.7, 0.64, 0.28], [0.7, 0.735, GRAND_CASE_FRONT_Z], COLOR_DARK_PART, COLOR_DARK_PART, 0);
     [[-0.6, 0.55], [0.6, 0.55], [0.45, 1.75]].forEach(function (legAt) {
-      group.line([[legAt[0], 0.02, legAt[1]], [legAt[0], 0.68, legAt[1]]], 0.06, COLOR_DARK_PART, null, -0.1);
+      beyondKeyboard.line([[legAt[0], 0.02, legAt[1]], [legAt[0], 0.68, legAt[1]]], 0.06, COLOR_DARK_PART, null, -0.1);
     });
     drawBox(group, [-0.35, SEATED_HIP_Y - 0.13, -0.25], [0.35, SEATED_HIP_Y - 0.05, 0.05], COLOR_DARK_PART, COLOR_DARK_PART, -0.05);
     [-0.3, 0.3].forEach(function (legX) {
@@ -1320,7 +1342,8 @@
 
     const pose = bodyPose(performer, clock, isPiano ? SEATED_HIP_Y : STANDING_HIP_Y, isPiano ? -0.12 : 0);
     if (isPiano) {
-      pose.feet = [[-0.1, 0.05, 0.5], [0.14, 0.05, 0.3]];
+      // The pedal foot ends at the front of the case, because the case is drawn as a whole before or after the pianist.
+      pose.feet = [[-0.1, 0.05, GRAND_CASE_FRONT_Z - TOE_LENGTH], [0.14, 0.05, 0.3]];
     }
     pose.lean = 0.08 + 0.03 * pose.energy;
     pose.armBias = ARM_BIAS_OVER_SURFACE;
@@ -1511,7 +1534,7 @@
         depth,
       ];
     }
-    return { project: project, depthOf: depthOf, focalPixels: focalPixels };
+    return { project: project, depthOf: depthOf, focalPixels: focalPixels, position: shot.position };
   }
 
   function clipToNear(points, camera) {
