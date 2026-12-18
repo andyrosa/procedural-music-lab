@@ -62,6 +62,11 @@
   const ARM_BIAS_OVER_SURFACE = 0.4;
   // Sorts a body part directly in front of the items that it must cover, in meters.
   const PART_SORT_STEP = 0.001;
+  // The raised horn meets the face at the mouth and slopes down, and the hands hold it far enough from the mouth to
+  // stay under the chin, because the head is drawn in front of the arms and hides hands that are level with the face.
+  const HORN_RAISED_MOUTHPIECE = [0, 1.53, 0.2];
+  const HORN_RAISED_SLOPE = -0.2;
+  const HORN_GRIP_DISTANCE = 0.3;
   const STRUM_HALF_TRAVEL = 0.08;
   const STRUM_HALF_SECONDS = 0.08;
 
@@ -1580,14 +1585,14 @@
     const pose = bodyPose(performer, clock, STANDING_HIP_Y, 0);
     const raised = engagement(performer.allHits, clock, 0.25);
     const flash = flashLevel(performer.allHits, clock);
-    const mouthpiece = add(lerp([0, 1.12, 0.22], [0, 1.6, 0.16], raised), [pose.sway, 0, pose.nod]);
-    const direction = normalize(lerp([0.1, -0.8, 0.5], [0, 0.08 + 0.12 * flash, 1], raised));
+    const mouthpiece = add(lerp([0, 1.12, 0.22], HORN_RAISED_MOUTHPIECE, raised), [pose.sway, 0, pose.nod]);
+    const direction = normalize(lerp([0.1, -0.8, 0.5], [0, HORN_RAISED_SLOPE + 0.12 * flash, 1], raised));
     const bell = add(mouthpiece, scale(direction, 0.48));
-    const grip = add(mouthpiece, scale(direction, 0.2));
+    const grip = add(mouthpiece, scale(direction, HORN_GRIP_DISTANCE));
     group.line([mouthpiece, bell], 0.035, performer.color, COLOR_OUTLINE, 0.02);
     group.line([add(grip, [0, -0.09, 0]), add(grip, scale(direction, 0.14)), grip], 0.025, performer.color, null, 0.02);
     group.polygon(circlePoints(bell, 0.09, direction, 16), mixColor(performer.color, COLOR_HIT_FLASH, 0.5 * flash), 0.03);
-    pose.hands = [add(grip, [-0.04, -0.03, 0]), add(grip, [0.04, -0.06, -0.03])];
+    pose.hands = [add(grip, [-0.04, -0.05, 0]), add(grip, [0.04, -0.08, -0.03])];
     drawFigure(group, group, performer, pose);
   }
 
