@@ -6,7 +6,7 @@
     title: 'Acoustic Guitar Smoke Test',
     keyLabel: 'C major',
     description: 'AudioWorklet acoustic guitar across open strings (E2-E4), a C3-C5 scale, and strummed chords',
-    metrics: { engineHash: 'b8962171', songHash: '2900ca75', integratedLufs: -28.1, maxMomentaryLufs: -23.0, bandPower: [[83, 89, 80], [54, 86, 72], [78, 100, 85], [52, 96, 77], [72, 91, 77], [79, 91, 77], [81, 94, 78]] },
+    metrics: { engineHash: 'faf9387f', songHash: '623fea36', integratedLufs: -28.1, maxMomentaryLufs: -23.0, bandPower: [[83, 89, 80], [54, 86, 72], [78, 100, 85], [52, 96, 77], [72, 91, 77], [79, 91, 77], [81, 94, 78]] },
     reverbSend: 0.24,
     delaySend: 0.0,
     instruments: {
@@ -19,20 +19,20 @@
           inst: 'guitar',
           vel: 0.65,
           gate: 0.95,
-          notes: 'E2:4 A2:4 D3:4 G3:4 | B3:4 E4:8 .4',
+          play: 'E2:4 A2:4 D3:4 G3:4 | B3:4 E4:8 .4',
         },
         scaleC: {
           inst: 'guitar',
           vel: 0.62,
           gate: 0.92,
-          notes: 'C3:2 D3:2 E3:2 F3:2 G3:2 A3:2 B3:2 C4:2 | D4:2 E4:2 F4:2 G4:2 A4:2 B4:2 C5:4',
+          play: 'C3:2 D3:2 E3:2 F3:2 G3:2 A3:2 B3:2 C4:2 | D4:2 E4:2 F4:2 G4:2 A4:2 B4:2 C5:4',
         },
         chords: {
           inst: 'guitar',
           vel: 0.56,
           gate: 0.96,
           strum: 0.024,
-          notes: '[C3,E3,G3,C4,E4]:16 | [G2,B2,D3,G3,B3,G4]:16 | [G2,C3,E3,G3,C4,E4]:16',
+          play: '[C3,E3,G3,C4,E4]:16 | [G2,B2,D3,G3,B3,G4]:16 | [G2,C3,E3,G3,C4,E4]:16',
         },
       },
       sections: [

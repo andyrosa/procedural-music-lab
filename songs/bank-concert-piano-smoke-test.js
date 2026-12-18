@@ -6,7 +6,7 @@
     title: 'Bank Concert Piano Smoke Test',
     keyLabel: 'C major',
     description: 'AudioWorklet modal grand piano across high (C8-C7), center (C5-C4), and low (C2-C1) octaves',
-    metrics: { engineHash: 'b8962171', songHash: '7f0b06e6', integratedLufs: -21.8, maxMomentaryLufs: -17.3, bandPower: [[45, 58, 57], [46, 80, 60], [57, 100, 46], [69, 98, 38], [87, 86, 0], [85, 74, 0]] },
+    metrics: { engineHash: 'faf9387f', songHash: 'c8168c69', integratedLufs: -21.8, maxMomentaryLufs: -17.3, bandPower: [[45, 58, 57], [46, 80, 60], [57, 100, 46], [69, 98, 38], [87, 86, 0], [85, 74, 0]] },
     reverbSend: 0.34,
     delaySend: 0.0,
     instruments: {
@@ -19,19 +19,19 @@
           inst: 'grandPiano',
           vel: 0.40,
           gate: 0.92,
-          notes: 'C8:4 B7:4 A7:4 G7:4 | F7:4 E7:4 D7:4 C7:4',
+          play: 'C8:4 B7:4 A7:4 G7:4 | F7:4 E7:4 D7:4 C7:4',
         },
         centerOctave: {
           inst: 'grandPiano',
           vel: 0.42,
           gate: 0.92,
-          notes: 'C5:4 B4:4 A4:4 G4:4 | F4:4 E4:4 D4:4 C4:4',
+          play: 'C5:4 B4:4 A4:4 G4:4 | F4:4 E4:4 D4:4 C4:4',
         },
         lowOctave: {
           inst: 'grandPiano',
           vel: 0.46,
           gate: 0.95,
-          notes: 'C2:4 B1:4 A1:4 G1:4 | F1:4 E1:4 D1:4 C1:4',
+          play: 'C2:4 B1:4 A1:4 G1:4 | F1:4 E1:4 D1:4 C1:4',
         },
       },
       sections: [

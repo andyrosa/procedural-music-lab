@@ -9,19 +9,26 @@
 <script src="../instruments/electric-bass.js"></script>
 <script src="../instruments/electric-lead.js"></script>
 <script src="../instruments/rock-drum-kit.js"></script>
+<script src="../instruments/synth-drums.js"></script>
+<script src="../instruments/modal-drums.js"></script>
+<script src="../instruments/percussion.js"></script>
+<script src="../instruments/synth-basses.js"></script>
+<script src="../instruments/plucked-strings.js"></script>
+<script src="../instruments/keyboards.js"></script>
+<script src="../instruments/synths.js"></script>
 <script>
 'use strict';
 const results = document.getElementById('results');
 const lowpass = options => [{ type: 'filter', filterType: 'lowpass', ...options }];
 
-async function render(patch, notes, bars = 1) {
+async function render(patch, token, bars = 1) {
   AudioEngine.clearSongs();
   AudioEngine.registerSong({
     id: 'test', title: 'Test', reverbSend: 0, delaySend: 0,
     instruments: { part: patch },
     score: {
       bpm: 180,
-      patterns: { phrase: { bars: 1, events: [{ inst: 'part', at: 1, dur: 6, notes }] } },
+      patterns: { phrase: { inst: 'part', play: '. ' + token + ':6' } },
       sections: [{ name: 'test', bars, tracks: ['phrase'] }],
     },
   });
@@ -32,9 +39,9 @@ async function render(patch, notes, bars = 1) {
 
 async function run() {
   for (const preset of Object.keys(AudioEngine.PRESETS)) {
-    const notes = preset.startsWith('rock-') ? undefined :
-      preset === 'electric-bass' ? [40] : preset === 'electric-rhythm' ? [45, 52, 57, 61] : [60];
-    const level = await render({ preset }, notes);
+    const token = preset.startsWith('rock-') ? 'x' :
+      preset === 'electric-bass' ? 'E2' : preset === 'electric-rhythm' ? '[A2,E3,A3,C#4]' : 'C4';
+    const level = await render({ preset }, token);
     if (level < -60 || level > -3) throw Error(preset + ' level out of range: ' + level);
     results.textContent += '\n' + preset + '  ' + level.toFixed(1) + ' LUFS';
   }
@@ -44,19 +51,19 @@ async function run() {
     { preset: 'electric-bass' }, { preset: 'electric-lead-direct' },
   ]) {
     const name = patch.preset || 'osc';
-    const play = (options, busGain = .5, notes = [57]) =>
-      render({ ...patch, chain: lowpass(options), busGain }, notes);
+    const play = (options, busGain = .5, token = 'A3') =>
+      render({ ...patch, chain: lowpass(options), busGain }, token);
     const absolute = await play({ freq: 1320, freqEnd: 440 });
     const relative = await play({ freqMult: 6, freqEndMult: 2 });
     const dark = await play({ freqMult: .1 });
-    const silent = await play({ freq: 1320, freqEnd: 440 }, 0, [45, 57]);
+    const silent = await play({ freq: 1320, freqEnd: 440 }, 0, '[A2,A3]');
     if (absolute < -60 || Math.abs(relative - absolute) > .1 || dark > absolute - 10 || silent > -80) {
       throw Error(name + ' filter/gain mismatch: ' + [absolute, relative, dark, silent]);
     }
     results.textContent += '\n' + name + ' filters and gain passed';
   }
   const chord = await render({ preset: 'electric-rhythm', chain: lowpass({ freqMult: 6, freqEndMult: 2 }) },
-    [45, 52, 57, 61], 5);
+    '[A2,E3,A3,C#4]', 5);
   if (chord < -60) throw Error('Silent chord across offline chunks');
 }
 

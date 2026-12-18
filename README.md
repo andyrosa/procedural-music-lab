@@ -79,7 +79,7 @@ git config hook.song-metrics.command "node update-metrics.js --check"
 
 ## Song Format
 
-See [song-format.md](song-format.md) for the declarative song schema, `catalog.js` manifest format, instrument patch types, pattern notation (`grid`, `notes`, `events`, and `tracks`), and steps for adding a track.
+See [song-format.md](song-format.md) for the declarative song schema, `catalog.js` manifest format, instrument patch types, the song language that writes the notes, and steps for adding a track.
 
 ## Checking Songs and Presets
 

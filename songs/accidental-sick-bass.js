@@ -6,7 +6,7 @@
     title: 'Accidental Sick Bass',
     keyLabel: 'E minor',
     description: 'AudioWorklet slap-and-pop electric bass octave groove using the waveguide electric-bass preset',
-    metrics: { engineHash: 'b8962171', songHash: '64f76fe1', integratedLufs: -10.6, maxMomentaryLufs: -9.2, bandPower: [[99, 53, 26], [99, 54, 26], [100, 54, 26], [99, 54, 26]] },
+    metrics: { engineHash: 'faf9387f', songHash: 'ec13904d', integratedLufs: -10.6, maxMomentaryLufs: -9.2, bandPower: [[99, 53, 26], [99, 54, 26], [100, 54, 26], [99, 54, 26]] },
     reverbSend: 0.12,
     delaySend: 0.0,
     instruments: {
@@ -19,7 +19,7 @@
           inst: 'slapBass',
           vel: 0.84,
           gate: 0.82,
-          notes: 'E1:2@0.86 E2:2@0.92 G1:2@0.76 A1:2@0.82 E1:2@0.86 A2:2@0.95 G1:2@0.78 E1:2@0.82 | E1:2@0.86 E2:2@0.92 G1:2@0.78 G2:2@0.90 A1:2@0.82 B1:2@0.84 D2:2@0.88 E1:2@0.92',
+          play: 'E1:2@0.86 E2:2@0.92 G1:2@0.76 A1:2@0.82 E1:2@0.86 A2:2@0.95 G1:2@0.78 E1:2@0.82 | E1:2@0.86 E2:2@0.92 G1:2@0.78 G2:2@0.90 A1:2@0.82 B1:2@0.84 D2:2@0.88 E1:2@0.92',
         },
       },
       sections: [

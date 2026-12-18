@@ -38,7 +38,7 @@ Every song receives four internal mix buses routed into `songBus` and then into 
 - `dry`: routes directly to `songBus`.
 - `wet`: routes to `songBus` and `reverbSend` (default when an instrument omits `bus`).
 - `delay`: routes to `songBus`, `reverbSend`, and `delaySend` (stereo ping-pong delay at 0.28 s left and 0.42 s right).
-- `pump`: routes to `songBus` and `reverbSend`, and serves as the default sidechain ducking target for events with `duck`.
+- `pump`: routes to `songBus` and `reverbSend`, and serves as the default sidechain ducking target for lines with `duck`.
 
 ## Instruments
 
@@ -70,8 +70,8 @@ The sound of an instrument (`source`, `layer`, `vib`, `trem`, `chain`, `env`) be
 | `bus` | string | Target bus: `dry`, `wet`, `delay`, or `pump` (default `wet`). |
 | `pan` | number | Static stereo pan from `-1` (left) to `1` (right), default `0`. |
 | `busGain` | number | Optional post-chain gain multiplier for the instrument. |
-| `defaultGain` | number | Fallback event velocity when an event omits `vel` (default `0.2`). |
-| `defaultDurSec` | number | Fallback note duration in seconds when an event omits `dur` and `durSec`. |
+| `defaultGain` | number | Velocity of a note that has none from its line or its `@` mark (default `0.2`). |
+| `defaultDurSec` | number | Length in seconds of a hit whose line gives no length. |
 
 The performance view gives each instrument to a stick figure by the instrument's name, such as `bass`, `leadGuitar`, `organ`, `horn`, or `snare`, and by its source type when the name does not match a known instrument (`classifyInstrument` in [performance-view.js](performance-view.js)).
 A percussionist plays a triangle, bongo, wood block, or clave when the instrument's name contains `triang`, `bongo`, `block` or `wood`, or `clave`, and a conga otherwise (`percussionPieceFor`). All triangle sounds of one percussionist share one triangle.
@@ -230,7 +230,7 @@ The kit provides these instrument names for the `inst` field in a pattern. Use `
 | `waveguideBass` | `style` (`finger`, `pick`, `slap`), `pluckPos` | `AudioWorklet` extended digital waveguide electric bass (Valimaki et al. 1996) with dual-polarization strings, Thiran fractional-delay tuning, magnetic pickup comb filtering, and finger/pick/slap excitations (requires HTTPS or localhost). |
 | `electricLead` | `pluckPos`, `pickupPos` | `AudioWorklet` electric guitar based on [Lindroos, Penttinen and Välimäki (2011)](https://doi.org/10.1162/COMJ_a_00066). Measure the pick position as a fraction of the fretted string length and pickup position as a fraction of the open string length, both from the bridge. Requires HTTPS or localhost. |
 
-Use `electric-lead-direct` for the clean pickup with its high shelf. The `electric-lead` preset adds overdrive and cabinet filters. Single-note events accept `bendTo` (target MIDI pitch), `bendSec` and `vibratoCents` (peak depth, default 5, zero for a steady hold). Bends retune the vibrating string and vibrato builds after the attack. For example, `{ inst: 'lead', at: 6, note: 72, dur: 7.9, vel: .37, bendTo: 74.25, bendSec: .028, vibratoCents: 6 }` plays a quick bend with light vibrato.
+Use `electric-lead-direct` for the clean pickup with its high shelf. The `electric-lead` preset adds overdrive and cabinet filters. Its notes accept bends and vibrato (`%`, peak depth in cents, default 5, zero for a steady hold). Bends retune the vibrating string and vibrato builds after the attack. For example, `C5>D5+25c~.028:7.9+8@.37%6` plays a quick bend with light vibrato.
 
 Transposition from the live `Pitch` slider applies to instruments whose source is not `noise` or `metal`, whose `source.startHz` is undefined, and whose instrument name is not `rim`.
 
@@ -301,43 +301,78 @@ Each entry in `score.sections` has:
 - `bars`: integer bar count for the section.
 - `tracks`: array of pattern references active during the section. Each item is either a pattern name string or `{ pattern, fromBar, toBar }` where `fromBar` is inclusive and `toBar` is exclusive (0-based within the section). Patterns shorter than the section loop modulo their own length.
 
-### Pattern Formats
+### Patterns
 
-Each entry in `score.patterns` uses one of four formats.
+Each entry in `score.patterns` is one of these:
 
-#### 1. Grid Pattern (`grid`)
+- A line: `{ inst, play, ... }`, the notes that one instrument plays.
+- Several lines that play together: `{ tracks: [line, line, ...] }`. A line repeats until the longest line of the pattern ends, so a one-bar drum line can accompany an eight-bar melody. The length of the pattern must be a multiple of the length of each line.
+- A calculated sound effect: `{ bars, events }`. See [Sound Effect Events](#sound-effect-events).
 
-Step-sequencer string for drums and single-pitch parts. Whitespace is ignored and `|` checks alignment on 16-step bar boundaries.
+### The Song Language
 
-- `.` or `-`: rest (advance 1 step)
-- `X`: accent hit (`accentVel`, default `vel * 1.25`)
-- `x`: normal hit (`vel`, default `0.25`)
-- `o`: soft hit (`softVel`, default `vel * 0.65`)
-- `g`: ghost hit (`ghostVel`, default `vel * 0.25`)
+`play` holds the notes of one instrument as text. Drums, melodies, and chords use the same grammar, because a hit is a note without a pitch. The time unit is the step, a sixteenth note, and a bar has 16 steps. The length of a line is its number of steps, rounded up to a whole bar.
 
-Optional fields: `inst` (required), `vel`, `accentVel`, `softVel`, `ghostVel`, `dur` (in steps), `durSec`, `accentDurSec`, `softDurSec`, `ghostDurSec`, `note` (pitch name or MIDI number), `pan`, `panTo`, `duck`, and `bars`.
+```javascript
+{ inst: 'hat', vel: 0.042, accentVel: 0.068, play: 'x.X.x.X.x.X.x.X.' }
+{ inst: 'skank', vel: 0.135, strum: 0.006, play: '.4 [B4,D5,F#5,A5]:0.88+8 [B4,D5,F#5,A5]:0.88+4' }
+{ inst: 'lead', vel: 0.34, play: 'F4:.92+1@.27 F4:1@.31&9 G4:1.78+2&9 C5:1.89+2@.32 C5>D5+25c~.028:7.9+8@.37%6 F4:1.85+2@.28&9' }
+```
 
-#### 2. Note Pattern (`notes`)
+Whitespace separates tokens. `|` is a barline, and the parser reports an error when the line does not stand on a 16-step boundary there.
 
-Whitespace-separated pitch tokens for melodies, basslines, and chords. `|` checks 16-step barline alignment.
+| Token | Meaning |
+| --- | --- |
+| `x` | Hit at `vel` |
+| `X` | Accented hit at `accentVel` (default `vel * 1.25`) |
+| `o` | Soft hit at `softVel` (default `vel * 0.65`) |
+| `g` | Ghost hit at `ghostVel` (default `vel * 0.25`) |
+| `C4`, `F#3`, `Bb2` | Note |
+| `D5+25c`, `B4-14c` | Note that is 25 cents sharp, or 14 cents flat |
+| `[C4,E4,G4]` | Chord |
+| `E4>G4`, `E4>G4~.15` | Bend from E4 to G4, in `bendSec` seconds (default 0.12) or in 0.15 seconds |
+| `D4/E4` | Grace note D4 before the main note E4 |
+| `.` | Rest of one step |
+| `.4` | Rest of 4 steps |
 
-- Pitch: `[A-G][#b]?<octave>` (for example `C4`, `F#3`, `Bb2`).
-- Rest: `.` (1 step) or `.<steps>` (for example `.4`).
-- Duration: `:<steps>` (sound duration and step advance are equal) or `:<dur>+<advance>` (sound duration differs from step advance, for example `A3:1.5+2`).
-- Velocity override: `@<number>` at the end of a token (for example `E5:4@0.28`).
-- Chord: `[C4,E4,G4]:8` (uses `strum` in seconds if set; negative `strum` strums top-down).
-- Pitch bend: `E4>G4:4` or `E4>G4~0.15:4` (explicit bend duration in seconds, or pattern `bendSec`, default `0.12`).
-- Grace note: `D4/E4:4` (uses `graceOffset`, `graceDur`, and `graceVelRatio`).
+Hits and one-step rests can stand together without spaces, such as `x..gX...`.
 
-Optional fields: `inst` (required), `vel` (default `0.2`), `gate` (duration multiplier, default `1.0`), `dur` (default step duration when `:N` is omitted), `strum`, `bendSec`, `graceOffset`, `graceDur`, `graceVelRatio`, `pan`, `panTo`, and `bars`.
+These marks follow a hit, note, or chord. The duration comes first, and the other marks can come in any order:
 
-#### 3. Raw Event Pattern (`events`)
+| Mark | Meaning |
+| --- | --- |
+| `:4` | Sounds for 4 steps, and the next token starts 4 steps later |
+| `:1.5+2` | Sounds for 1.5 steps, and the next token starts 2 steps later |
+| `:32+0` | Sounds for 32 steps, and the next token starts on the same step |
+| `@.28` | Velocity 0.28 instead of the velocity of the line |
+| `&9` | Starts 9 milliseconds late. After a grace note, the main note starts 9 milliseconds after the grace note (default 22). |
+| `%6` | Vibrato with a peak depth of 6 cents, for the electric guitar (`%0` holds the note steady) |
+| `=-.4` | Pan position from -1 (left) to 1 (right) |
 
-Object `{ bars, events }` where each event is an object with `at` (0-based step index), `inst`, and optional fields: `note` (MIDI number) or `notes` (MIDI number array), `vel`, `dur` (steps) or `durSec` (seconds), `strum`, `bendTo`, `bendSec`, `grace`, `graceOffset`, `graceDur`, `graceVelRatio`, `pan`, `panTo`, and `duck` (`{ bus, depth, release }`).
+A note must start on a step, so the lengths between two notes must add up to whole steps. Use `&` for a note that starts late.
 
-#### 4. Composite Pattern (`tracks`)
+These fields of a line apply to all its notes. A mark on a note takes precedence:
 
-Object `{ bars, tracks }` where `tracks` is an array of nested `grid`, `notes`, `events`, or `tracks` pattern definitions merged into one pattern.
+| Field | Description |
+| --- | --- |
+| `inst` | Instrument name (required) |
+| `play` | Notes (required) |
+| `vel`, `accentVel`, `softVel`, `ghostVel` | Velocities. A note without a velocity from the line or from `@` takes the `defaultGain` of its instrument. |
+| `level` | Multiplier for every velocity of the line, such as `0.66` for a softer repeat |
+| `note` | Pitch of the hits, such as `G#5` |
+| `dur` | Length in steps of notes without `:`. A note with a pitch defaults to 1 step, and a hit to the length of its instrument. |
+| `durSec`, `accentDurSec`, `softDurSec`, `ghostDurSec` | Length in seconds instead of `dur` |
+| `gate` | Multiplier for every length in steps (default `1`) |
+| `strum` | Seconds between the notes of a chord. A negative value strums from the top. |
+| `bendSec` | Seconds that a bend takes |
+| `graceDur`, `graceVelRatio` | Length in steps (default `0.45`) and relative velocity (default `0.72`) of a grace note |
+| `late`, `vibrato`, `pan` | The values of `&`, `%`, and `=` |
+| `panTo` | Pan position at the end of each note |
+| `duck` | `{ bus, depth, release }`: each note lowers a bus, `pump` by default, to `depth` and lets it recover in `release` seconds |
+
+### Sound Effect Events
+
+A sound effect whose timing comes from a calculation, such as a helicopter that flies past, can give `{ bars, events }` instead of a line. Each event has `at` (0-based step), `inst`, and optionally `note` (MIDI number), `vel`, `dur` (steps) or `durSec` (seconds), `pan`, and `panTo`. Every instrument in `events` must have `isSoundEffect: true`, so that all music is written in the song language.
 
 ## Minimal Example
 
@@ -359,8 +394,8 @@ Object `{ bars, tracks }` where `tracks` is an array of nested `grid`, `notes`, 
     score: {
       bpm: 120,
       patterns: {
-        drums: { inst: 'kick', vel: 0.6, durSec: 0.18, grid: 'X... X... X... X...' },
-        bassline: { inst: 'bass', vel: 0.28, gate: 0.85, notes: 'C2:2 .2 C2:2 Eb2:2 G2:2 .2 F2:2 G2:2' },
+        drums: { inst: 'kick', vel: 0.6, durSec: 0.18, play: 'X... X... X... X...' },
+        bassline: { inst: 'bass', vel: 0.28, gate: 0.85, play: 'C2:2 .2 C2:2 Eb2:2 G2:2 .2 F2:2 G2:2' },
       },
       sections: [
         { name: 'hookIntro', bars: 4, tracks: ['drums', 'bassline'] },

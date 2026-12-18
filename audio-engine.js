@@ -1295,186 +1295,183 @@
   };
 
   function parsePitch(pitchText, patName) {
-    const match = /^([A-G][#b]?)(-?\d)$/.exec(pitchText);
+    const match = /^([A-G][#b]?)(-?\d)(?:([+-]\d*\.?\d+)c)?$/.exec(pitchText);
     if (!match || PITCH_OFFSETS[match[1]] === undefined) {
       throw new Error('Invalid pitch token "' + pitchText + '" in pattern "' + patName + '"');
     }
-    const octave = Number(match[2]);
-    return (octave + 1) * 12 + PITCH_OFFSETS[match[1]];
+    const cents = match[3] === undefined ? 0 : Number(match[3]);
+    return (Number(match[2]) + 1) * 12 + PITCH_OFFSETS[match[1]] + cents / 100;
   }
 
-  function parseGridSpec(patName, spec) {
-    const events = [];
-    const baseVel = spec.vel !== undefined ? spec.vel : 0.25;
-    let stepCursor = 0;
-    for (let charIndex = 0; charIndex < spec.grid.length; charIndex++) {
-      const ch = spec.grid.charAt(charIndex);
-      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
-        continue;
+  const LINE_FIELDS = new Set([
+    'inst', 'play', 'note', 'vel', 'accentVel', 'softVel', 'ghostVel', 'level',
+    'dur', 'durSec', 'accentDurSec', 'softDurSec', 'ghostDurSec', 'gate',
+    'strum', 'bendSec', 'graceDur', 'graceVelRatio', 'late', 'vibrato', 'pan', 'panTo', 'duck',
+  ]);
+  const HIT_KINDS = {
+    X: { velField: 'accentVel', velRatio: 1.25, durField: 'accentDurSec' },
+    x: { velField: 'vel', velRatio: 1, durField: 'durSec' },
+    o: { velField: 'softVel', velRatio: 0.65, durField: 'softDurSec' },
+    g: { velField: 'ghostVel', velRatio: 0.25, durField: 'ghostDurSec' },
+  };
+  const DEFAULT_BEND_SECONDS = 0.12;
+  const DEFAULT_GRACE_LEAD_MS = 22;
+  const DEFAULT_GRACE_DUR_STEPS = 0.45;
+  const DEFAULT_GRACE_VEL_RATIO = 0.72;
+  const MARK_FIELDS = { '@': 'vel', '&': 'late', '%': 'vibrato', '=': 'pan' };
+  const NOTE_TOKEN = /^([^:@&%=]+)(?::(\d*\.?\d+)(?:\+(\d*\.?\d+))?)?((?:[@&%=]-?\d*\.?\d+)*)$/;
+
+  // Reads one line: the notes that one instrument plays, written in the song language of
+  // song-format.md. A hit is a note without a pitch, so drums and melodies share the grammar.
+  function parseLine(patName, line) {
+    for (const field of Object.keys(line)) {
+      if (!LINE_FIELDS.has(field)) {
+        throw new Error('Unknown field "' + field + '" in pattern "' + patName + '"');
       }
-      if (ch === '|') {
-        if (stepCursor % STEPS_PER_BAR !== 0) {
-          throw new Error('Barline misaligned at step ' + stepCursor + ' in grid pattern "' + patName + '"');
-        }
-        continue;
-      }
-      if (ch === '.' || ch === '-') {
-        stepCursor += 1;
-        continue;
-      }
-      let hitVel;
-      let hitDurSec = spec.durSec;
-      if (ch === 'X') {
-        hitVel = spec.accentVel !== undefined ? spec.accentVel : baseVel * 1.25;
-        hitDurSec = spec.accentDurSec !== undefined ? spec.accentDurSec : hitDurSec;
-      } else if (ch === 'x') {
-        hitVel = baseVel;
-      } else if (ch === 'o') {
-        hitVel = spec.softVel !== undefined ? spec.softVel : baseVel * 0.65;
-        hitDurSec = spec.softDurSec !== undefined ? spec.softDurSec : hitDurSec;
-      } else if (ch === 'g') {
-        hitVel = spec.ghostVel !== undefined ? spec.ghostVel : baseVel * 0.25;
-        hitDurSec = spec.ghostDurSec !== undefined ? spec.ghostDurSec : hitDurSec;
-      } else {
-        throw new Error('Invalid grid character "' + ch + '" in pattern "' + patName + '"');
-      }
-      const evt = { at: stepCursor, inst: spec.inst, vel: hitVel };
-      if (hitDurSec !== undefined) { evt.durSec = hitDurSec; }
-      if (spec.dur !== undefined) { evt.dur = spec.dur; }
-      if (spec.note !== undefined) { evt.note = typeof spec.note === 'string' ? parsePitch(spec.note, patName) : spec.note; }
-      if (spec.pan !== undefined) { evt.pan = spec.pan; }
-      if (spec.panTo !== undefined) { evt.panTo = spec.panTo; }
-      if (spec.duck !== undefined) { evt.duck = spec.duck; }
-      events.push(evt);
-      stepCursor += 1;
     }
-    const bars = spec.bars !== undefined ? spec.bars : Math.max(1, Math.ceil(stepCursor / STEPS_PER_BAR));
-    return { bars: bars, events: events };
-  }
-
-  function parseNoteSpec(patName, spec) {
+    if (line.dur !== undefined && line.durSec !== undefined) {
+      throw new Error('Pattern "' + patName + '" sets both dur and durSec.');
+    }
+    const gate = line.gate !== undefined ? line.gate : 1;
+    const level = line.level !== undefined ? line.level : 1;
     const events = [];
-    const tokens = spec.notes.trim().split(/\s+/);
-    const baseVel = spec.vel !== undefined ? spec.vel : 0.2;
-    const gate = spec.gate !== undefined ? spec.gate : 1.0;
     let stepCursor = 0;
 
-    for (let tokIdx = 0; tokIdx < tokens.length; tokIdx++) {
-      const token = tokens[tokIdx];
-      if (!token) {
-        continue;
+    function fail(problem, token) {
+      throw new Error(problem + ' "' + token + '" in pattern "' + patName + '"');
+    }
+
+    function addNote(token) {
+      const match = NOTE_TOKEN.exec(token);
+      if (!match) fail('Invalid token', token);
+      const body = match[1];
+      const hitKind = HIT_KINDS[body];
+      const marks = {};
+      for (const markText of match[4].match(/[@&%=][^@&%=]+/g) || []) {
+        const field = MARK_FIELDS[markText.charAt(0)];
+        if (marks[field] !== undefined) fail('Repeated mark', token);
+        marks[field] = Number(markText.slice(1));
       }
-      if (token === '|') {
-        if (stepCursor % STEPS_PER_BAR !== 0) {
-          throw new Error('Barline misaligned at step ' + stepCursor + ' in note pattern "' + patName + '"');
-        }
-        continue;
+      const valueOf = function (field) { return marks[field] !== undefined ? marks[field] : line[field]; };
+
+      if (!Number.isInteger(stepCursor)) {
+        fail('Note starts between steps, at step ' + stepCursor + ':', token);
       }
-      if (token.charAt(0) === '.') {
-        const restCount = token.length === 1 ? 1 : Number(token.slice(1));
-        if (!Number.isFinite(restCount) || restCount <= 0) {
-          throw new Error('Invalid rest token "' + token + '" in pattern "' + patName + '"');
-        }
-        stepCursor += restCount;
-        continue;
+      const evt = { at: stepCursor, inst: line.inst };
+
+      let vel = marks.vel;
+      if (vel === undefined && hitKind && line[hitKind.velField] !== undefined) vel = line[hitKind.velField];
+      if (vel === undefined && line.vel !== undefined) vel = line.vel * (hitKind ? hitKind.velRatio : 1);
+      if (vel !== undefined) {
+        if (!(vel > 0)) fail('No positive velocity for', token);
+        evt.vel = vel * level;
+      } else if (level !== 1 || (hitKind && hitKind.velRatio !== 1)) {
+        fail('The line needs vel for', token);
       }
 
-      let body = token;
-      let velVal = baseVel;
-      const atIdx = body.indexOf('@');
-      if (atIdx !== -1) {
-        velVal = Number(body.slice(atIdx + 1));
-        if (!Number.isFinite(velVal) || velVal <= 0) {
-          throw new Error('Invalid velocity in "' + token + '" in pattern "' + patName + '"');
-        }
-        body = body.slice(0, atIdx);
-      }
-
-      let stepSpan = 1;
-      let noteDur = null;
-      const colonIdx = body.indexOf(':');
-      if (colonIdx !== -1) {
-        const durPart = body.slice(colonIdx + 1);
-        const plusIdx = durPart.indexOf('+');
-        if (plusIdx !== -1) {
-          noteDur = Number(durPart.slice(0, plusIdx));
-          stepSpan = Number(durPart.slice(plusIdx + 1));
-        } else {
-          stepSpan = Number(durPart);
-          noteDur = stepSpan;
-        }
-        if (!Number.isFinite(stepSpan) || stepSpan <= 0 || !Number.isFinite(noteDur) || noteDur <= 0) {
-          throw new Error('Invalid duration in "' + token + '" in pattern "' + patName + '"');
-        }
-        body = body.slice(0, colonIdx);
+      let steps = 1;
+      if (match[2] !== undefined) {
+        const dur = Number(match[2]);
+        steps = match[3] !== undefined ? Number(match[3]) : dur;
+        if (!(dur > 0)) fail('Invalid duration in', token);
+        evt.dur = dur * gate;
       } else {
-        noteDur = spec.dur !== undefined ? spec.dur : 1;
+        const durField = hitKind && line[hitKind.durField] !== undefined ? hitKind.durField : 'durSec';
+        if (line[durField] !== undefined) evt.durSec = line[durField];
+        else if (line.dur !== undefined) evt.dur = line.dur * gate;
+        else if (!hitKind) evt.dur = gate;
       }
 
-      const evt = { at: stepCursor, inst: spec.inst, dur: noteDur * gate, vel: velVal };
-      if (spec.strum !== undefined) { evt.strum = spec.strum; }
-      if (spec.pan !== undefined) { evt.pan = spec.pan; }
-      if (spec.panTo !== undefined) { evt.panTo = spec.panTo; }
-
-      if (body.charAt(0) === '[' && body.charAt(body.length - 1) === ']') {
-        const chordParts = body.slice(1, -1).split(',');
-        evt.notes = chordParts.map(function (part) { return parsePitch(part, patName); });
-      } else if (body.indexOf('>') !== -1) {
-        const bendParts = body.split('>');
-        evt.note = parsePitch(bendParts[0], patName);
-        const targetPart = bendParts[1];
-        const tildeIdx = targetPart.indexOf('~');
-        if (tildeIdx !== -1) {
-          evt.bendTo = parsePitch(targetPart.slice(0, tildeIdx), patName);
-          evt.bendSec = Number(targetPart.slice(tildeIdx + 1));
-        } else {
-          evt.bendTo = parsePitch(targetPart, patName);
-          evt.bendSec = spec.bendSec !== undefined ? spec.bendSec : 0.12;
-        }
-      } else if (body.indexOf('/') !== -1) {
-        const graceParts = body.split('/');
-        evt.grace = parsePitch(graceParts[0], patName);
-        evt.note = parsePitch(graceParts[1], patName);
-        evt.graceOffset = spec.graceOffset !== undefined ? spec.graceOffset : 0.022;
-        evt.graceDur = spec.graceDur !== undefined ? spec.graceDur : 0.45;
-        evt.graceVelRatio = spec.graceVelRatio !== undefined ? spec.graceVelRatio : 0.72;
+      const bend = /^([^>]+)>([^~>]+)(?:~(\d*\.?\d+))?$/.exec(body);
+      const grace = /^([^/]+)\/([^/]+)$/.exec(body);
+      if (hitKind) {
+        if (line.note !== undefined) evt.note = parsePitch(line.note, patName);
+      } else if (body.charAt(0) === '[' && body.charAt(body.length - 1) === ']') {
+        evt.notes = body.slice(1, -1).split(',').map(function (part) { return parsePitch(part, patName); });
+      } else if (bend) {
+        evt.note = parsePitch(bend[1], patName);
+        evt.bendTo = parsePitch(bend[2], patName);
+        evt.bendSec = bend[3] !== undefined ? Number(bend[3])
+          : (line.bendSec !== undefined ? line.bendSec : DEFAULT_BEND_SECONDS);
+      } else if (grace) {
+        evt.grace = parsePitch(grace[1], patName);
+        evt.note = parsePitch(grace[2], patName);
+        evt.graceDur = line.graceDur !== undefined ? line.graceDur : DEFAULT_GRACE_DUR_STEPS;
+        evt.graceVelRatio = line.graceVelRatio !== undefined ? line.graceVelRatio : DEFAULT_GRACE_VEL_RATIO;
       } else {
         evt.note = parsePitch(body, patName);
       }
 
+      // The player starts a grace note on the step and the main note graceOffset later.
+      const lateMs = valueOf('late') !== undefined ? valueOf('late') : (grace ? DEFAULT_GRACE_LEAD_MS : undefined);
+      if (lateMs !== undefined) {
+        if (!(lateMs >= 0)) fail('Negative late time in', token);
+        evt.graceOffset = lateMs / 1000;
+      }
+      if (valueOf('vibrato') !== undefined) evt.vibratoCents = valueOf('vibrato');
+      if (valueOf('pan') !== undefined) evt.pan = valueOf('pan');
+      if (line.strum !== undefined && evt.notes) evt.strum = line.strum;
+      if (line.panTo !== undefined) evt.panTo = line.panTo;
+      if (line.duck !== undefined) evt.duck = line.duck;
+
       events.push(evt);
-      stepCursor += stepSpan;
+      stepCursor += steps;
     }
 
-    const bars = spec.bars !== undefined ? spec.bars : Math.max(1, Math.ceil(stepCursor / STEPS_PER_BAR));
-    return { bars: bars, events: events };
+    for (const token of line.play.replace(/\|/g, ' | ').trim().split(/\s+/)) {
+      if (token === '|') {
+        if (stepCursor % STEPS_PER_BAR !== 0) {
+          throw new Error('Barline misaligned at step ' + stepCursor + ' in pattern "' + patName + '"');
+        }
+      } else if (/^[xXog.]+$/.test(token)) {
+        for (const stepText of token) {
+          if (stepText === '.') stepCursor += 1;
+          else addNote(stepText);
+        }
+      } else if (token.charAt(0) === '.') {
+        const restSteps = Number(token.slice(1));
+        if (!(restSteps > 0)) fail('Invalid rest token', token);
+        stepCursor += restSteps;
+      } else {
+        addNote(token);
+      }
+    }
+    return { bars: Math.max(1, Math.ceil(stepCursor / STEPS_PER_BAR)), events: events };
   }
 
-  function expandPatternDef(patName, patDef) {
-    if (Array.isArray(patDef.events)) {
-      return { bars: patDef.bars, events: patDef.events };
-    }
-    if (typeof patDef.grid === 'string') {
-      return parseGridSpec(patName, patDef);
-    }
-    if (typeof patDef.notes === 'string') {
-      return parseNoteSpec(patName, patDef);
+  function expandPatternDef(patName, patDef, instruments) {
+    if (typeof patDef.play === 'string') {
+      return parseLine(patName, patDef);
     }
     if (Array.isArray(patDef.tracks)) {
-      let maxBars = patDef.bars || 1;
-      const merged = [];
-      for (let trackIdx = 0; trackIdx < patDef.tracks.length; trackIdx++) {
-        const sub = expandPatternDef(patName + '[' + trackIdx + ']', patDef.tracks[trackIdx]);
-        if (sub.bars > maxBars) {
-          maxBars = sub.bars;
+      const lines = patDef.tracks.map(function (track, trackIdx) {
+        return expandPatternDef(patName + '[' + trackIdx + ']', track, instruments);
+      });
+      const bars = Math.max.apply(null, lines.map(function (line) { return line.bars; }));
+      const events = [];
+      for (const line of lines) {
+        // A line repeats until the longest line of its pattern ends, as a pattern does in a section.
+        if (bars % line.bars !== 0) {
+          throw new Error('Pattern "' + patName + '" has ' + bars + ' bars, but one of its lines has ' + line.bars + '.');
         }
-        for (let evtIdx = 0; evtIdx < sub.events.length; evtIdx++) {
-          merged.push(sub.events[evtIdx]);
+        for (let startBar = 0; startBar < bars; startBar += line.bars) {
+          for (const evt of line.events) {
+            events.push(Object.assign({}, evt, { at: evt.at + startBar * STEPS_PER_BAR }));
+          }
         }
       }
-      return { bars: maxBars, events: merged };
+      return { bars: bars, events: events };
     }
-    throw new Error('Pattern "' + patName + '" must define events, grid, notes, or tracks.');
+    if (Array.isArray(patDef.events)) {
+      // Event objects exist for sound effects, whose timing comes from a calculation, not from a score.
+      for (const evt of patDef.events) {
+        if (!instruments[evt.inst] || !instruments[evt.inst].isSoundEffect) {
+          throw new Error('Pattern "' + patName + '" uses events for ' + evt.inst + ', which is not a sound effect. Write its notes in play.');
+        }
+      }
+      return { bars: patDef.bars, events: patDef.events };
+    }
+    throw new Error('Pattern "' + patName + '" must define play, tracks, or events.');
   }
 
   function compileSong(songDef) {
@@ -1512,7 +1509,7 @@
     const patternNames = Object.keys(score.patterns);
     for (let patIndex = 0; patIndex < patternNames.length; patIndex++) {
       const patName = patternNames[patIndex];
-      const expanded = expandPatternDef(patName, score.patterns[patName]);
+      const expanded = expandPatternDef(patName, score.patterns[patName], songDef.instruments);
       const totalPatternSteps = expanded.bars * STEPS_PER_BAR;
       const byStep = Object.create(null);
       for (let evtIndex = 0; evtIndex < expanded.events.length; evtIndex++) {
