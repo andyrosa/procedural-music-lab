@@ -193,18 +193,39 @@
     setTextIfChanged(instMenuPause, active ? (state.paused ? 'Resume' : 'Pause') : 'Play');
   }
 
-  const BOO_VOICES = 9;
-  const BOO_INTERVAL_BARS = 2;
-  let booBank = null;
+  const FAN_COUNT = 24;
+  const CROWD_INTERVAL_SECONDS = 3;
+  const FAN_INTERVAL_SECONDS = FAN_COUNT * CROWD_INTERVAL_SECONDS;
+
+  // Independent exponential waits make the combined calls a Poisson process.
+  function nextCallDelay() {
+    return -Math.log1p(-Math.random()) * FAN_INTERVAL_SECONDS;
+  }
+
+  const INTERJECTIONS = ['hh ey', 'n ow', 'ah'];
+  const CROWD_GAIN = 0.075;
+  const LOOKAHEAD_SECONDS = 0.06;
+  const between = (minimum, maximum) => minimum + Math.random() * (maximum - minimum);
+  let fans = null;
   let booOutput = null;
-  let lastBooBar = -1;
+
+  function createFan(index) {
+    const call = INTERJECTIONS[index - (FAN_COUNT - INTERJECTIONS.length)];
+    return {
+      phones: call || 'b uw',
+      pitch: between(115, 245),
+      scale: between(0.84, 1.19),
+      seconds: call ? between(0.3, 0.5) : between(0.65, 1.45),
+      pan: between(-0.9, 0.9),
+      buffer: null,
+    };
+  }
 
   function silenceAudience() {
     if (booOutput) {
       booOutput.disconnect();
       booOutput = null;
     }
-    lastBooBar = -1;
   }
 
   function updateAudienceSound(state) {
@@ -212,33 +233,30 @@
       silenceAudience();
       return;
     }
-    const bar = Math.floor((state.barNumber - 1) / BOO_INTERVAL_BARS);
-    if (bar === lastBooBar) return;
-    lastBooBar = bar;
     const input = player.getMixInput();
     const context = input.context;
     if (!booOutput) {
       booOutput = context.createGain();
-      booOutput.gain.value = 0.075;
+      booOutput.gain.value = CROWD_GAIN;
       booOutput.connect(input);
+      if (!fans) fans = Array.from({ length: FAN_COUNT }, (_, index) => createFan(index));
+      for (const fan of fans) fan.nextAt = context.currentTime + nextCallDelay();
     }
-    if (!booBank) {
-      const source = audioEngine.getPreset('phonemes').source;
-      booBank = Array.from({ length: BOO_VOICES }, (_, index) => {
-        const pitch = 104 + index * 13;
-        const scale = 0.86 + index * 0.038;
-        return window.Phonemes.render(context, { ...source, scale }, pitch, pitch * 0.78, 1.08 + index * 0.065);
-      });
-    }
-    booBank.forEach((buffer, index) => {
+    for (const fan of fans) {
+      if (fan.nextAt > context.currentTime + LOOKAHEAD_SECONDS) continue;
+      if (!fan.buffer) {
+        fan.buffer = window.Phonemes.renderShout(context, fan.phones, fan.pitch, fan.scale, fan.seconds);
+      }
       const voice = context.createBufferSource();
       const pan = context.createStereoPanner();
-      voice.buffer = buffer;
-      voice.playbackRate.value = 0.94 + Math.random() * 0.12;
-      pan.pan.value = 1.6 * index / (BOO_VOICES - 1) - 0.8;
+      voice.buffer = fan.buffer;
+      voice.playbackRate.value = between(0.96, 1.04);
+      pan.pan.value = fan.pan;
       voice.connect(pan).connect(booOutput);
-      voice.start(context.currentTime + Math.random() * 0.45);
-    });
+      const start = Math.max(context.currentTime, fan.nextAt);
+      voice.start(start);
+      fan.nextAt = start + nextCallDelay();
+    }
   }
 
   function renderPlayerState(playerState) {
