@@ -16,6 +16,7 @@
           <button type="button" id="transportPrimaryBtn" class="primary">Play All</button>
           <button type="button" id="transportNextBtn" class="is-hidden">Next</button>
           <button type="button" id="transportPlayAllBtn" class="is-hidden">Play All</button>
+          <button type="button" id="performAllBtn" class="primary" disabled>Perform All</button>
         </div>
         <div class="topbar-source">
           <label class="catalog-group" for="sourceInput">
@@ -24,6 +25,7 @@
           </label>
           <button type="button" id="sourceLoadBtn" disabled>Load</button>
           <button type="button" id="folderBrowseBtn" title="Load song files from a local folder on disk">Folder...</button>
+          <a class="desc-paper-link" href="phonemes.html" target="_blank" rel="noopener">Voices</a>
           <button type="button" id="sourceResetBtn" class="is-hidden" title="Return to built-in songs">Built-in</button>
           <input type="file" id="folderInput" class="is-hidden" webkitdirectory multiple accept=".js">
         </div>
@@ -173,6 +175,7 @@
   <script src="instruments/plucked-strings.js"></script>
   <script src="instruments/keyboards.js"></script>
   <script src="instruments/synths.js"></script>
+  <script src="instruments/phonemes.js"></script>
   <script src="music-lab.js"></script>
 </body>
 </html>

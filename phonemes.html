@@ -1,0 +1,146 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voices | Procedural Music Lab</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="music-lab.css">
+  <style>
+    main { max-width: 940px; margin: 1rem auto; }
+    h1 { font-size: 24px; }
+    h2 { font-size: 16px; margin: 24px 0 10px; }
+    p { color: var(--muted); }
+    .voices { display: grid; grid-template-columns: repeat(auto-fit,minmax(84px,1fr)); gap: 6px; }
+    .voices button { display: grid; padding: 9px 4px; gap: 3px; }
+    .voices strong { color: #79c1ff; font: 600 17px monospace; }
+    .voices span { color: var(--muted); }
+    .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 14px 0; }
+    label { display: flex; gap: 7px; align-items: center; }
+    select, input { border: 1px solid var(--border); background: var(--panel); color: inherit; padding: 6px; border-radius: 4px; }
+    #phrase { width: 100%; min-width: 130px; }
+    .phrase { flex: 1 1 220px; }
+    #error { color: #ffac98; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Voices</h1>
+    <p>Choose a sound to hear it. The code above each example names the sound. Separate codes with spaces to play a sequence.</p>
+    <div class="controls">
+      <label>Dialect <select id="dialect"><option value="chicago">Chicago English</option><option value="rioplatense">Rioplatense Spanish</option></select></label>
+      <label>Pitch (Hz) <input id="pitch" type="number" required min="75" max="420" value="145"></label>
+      <label>Resonance scale <input id="scale" type="number" required min="0.75" max="1.35" step="0.01" value="1"></label>
+    </div>
+    <form class="controls" id="editor">
+      <label class="phrase">Sequence <input id="phrase" required spellcheck="false" value="b uw"></label>
+      <label>Seconds <input id="seconds" type="number" min="0.1" max="10" step="0.1" value="1.2" required></label>
+      <button class="primary" type="submit">Play sequence</button>
+      <button type="button" id="stop" disabled>Stop</button>
+    </form>
+    <div id="error" role="alert"></div>
+    <section id="chart"></section>
+    <p>In a song, use the selected sound settings for a part in the instruments section.</p>
+    <code id="patch"></code>
+  </main>
+  <script src="audio-engine.js"></script>
+  <script src="instruments/phonemes.js"></script>
+  <script>
+    'use strict';
+    const element = id => document.getElementById(id);
+    const dialect = element('dialect');
+    const phrase = element('phrase');
+    const pitch = element('pitch');
+    const resonance = element('scale');
+    const seconds = element('seconds');
+    const stopButton = element('stop');
+    const examples = {
+      chicago: [
+        ['Vowels', 'iy:see ih:sit eh:bed ae:cat aa:cot ao:caught uh:book uw:blue ah:cup ax:about er:bird ey:day ow:go ay:time aw:now oy:toy'],
+        ['Consonants', 'p:pen b:boat t:tea d:day k:key g:go ch:chair jh:jam f:five v:vine th:thin dh:this s:sun z:zoo sh:ship zh:vision hh:hat m:moon n:no ng:sing l:leaf r:red w:we y:yes'],
+      ],
+      rioplatense: [
+        ['Vowels', 'a:casa e:mesa i:vida o:sol u:luna'],
+        ['Consonants', 'p:pan b:boca t:taza d:dado k:casa g:gato ch:chica f:faro s:sol kh:ojo sh:calle zh:ayer m:mano n:nube ny:año l:luz tap:pero rr:perro'],
+        ['Glides and pronunciation variants', 'w:agua y:hielo bh:uva dhs:cada gh:lago hh:pasta ng:banco'],
+      ],
+    };
+    let context;
+    let current;
+    function stop() {
+      if (current) current.stop();
+      current = null;
+      stopButton.disabled = true;
+    }
+    function settings(phones) {
+      return { preset: 'phonemes', dialect: dialect.value, phones, scale: resonance.valueAsNumber };
+    }
+    function showPatch() {
+      element('patch').textContent = 'voice: ' + JSON.stringify(settings(phrase.value));
+    }
+    async function play(phones, duration) {
+      element('error').textContent = '';
+      if (!pitch.reportValidity() || !resonance.reportValidity()) return;
+      try {
+        context = context || new AudioContext();
+        await context.resume();
+        stop();
+        const source = AudioEngine.getPreset('phonemes', settings(phones)).source;
+        const note = context.createBufferSource();
+        note.buffer = Phonemes.render(context, source, pitch.valueAsNumber, pitch.valueAsNumber, duration);
+        const volume = context.createGain();
+        volume.gain.value = 0.36;
+        note.connect(volume).connect(context.destination);
+        note.onended = () => {
+          if (current === note) {
+            current = null;
+            stopButton.disabled = true;
+          }
+        };
+        current = note;
+        note.start();
+        stopButton.disabled = false;
+      } catch (error) {
+        element('error').textContent = error.message;
+      }
+    }
+    function showChart() {
+      const chart = element('chart');
+      chart.replaceChildren();
+      for (const [title, words] of examples[dialect.value]) {
+        const heading = document.createElement('h2');
+        heading.textContent = title;
+        const grid = document.createElement('div');
+        grid.className = 'voices';
+        for (const item of words.split(' ')) {
+          const [phone, word] = item.split(':');
+          const button = document.createElement('button');
+          button.type = 'button';
+          const label = document.createElement('strong');
+          label.textContent = phone;
+          const hint = document.createElement('span');
+          hint.textContent = word;
+          button.append(label, hint);
+          button.onclick = () => play(phone, 0.48);
+          grid.appendChild(button);
+        }
+        chart.append(heading, grid);
+      }
+      showPatch();
+    }
+    dialect.onchange = () => {
+      stop();
+      phrase.value = dialect.value === 'chicago' ? 'b uw' : 'p e rr o';
+      element('error').textContent = '';
+      showChart();
+    };
+    element('editor').onsubmit = event => {
+      event.preventDefault();
+      play(phrase.value, seconds.valueAsNumber);
+    };
+    phrase.oninput = resonance.oninput = showPatch;
+    stopButton.onclick = stop;
+    showChart();
+  </script>
+</body>
+</html>

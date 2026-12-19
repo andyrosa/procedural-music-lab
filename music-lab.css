@@ -592,6 +592,7 @@ body.is-performance-view .container {
   min-height: 0;
 }
 
+body.is-performance-view #performAllBtn,
 body.is-performance-view .table-wrap,
 body.is-performance-view .topbar-source {
   display: none;
@@ -817,7 +818,9 @@ body.is-performance-view .topbar {
 
   .topbar-transport {
     grid-area: transport;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 54vw;
     gap: 4px;
     margin-right: 0;
   }

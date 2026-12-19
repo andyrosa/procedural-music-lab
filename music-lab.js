@@ -21,6 +21,9 @@
     throw new Error('PerformanceView failed to load.');
   }
   const pageParams = new URLSearchParams(window.location.search);
+  const AUDIENCE_PARAM = 'audience';
+  const ALDO_MODE = 'aldo';
+  const aldo = pageParams.get(AUDIENCE_PARAM) === ALDO_MODE;
   const requestedCatalogParam = pageParams.get('catalog');
   const requestedGhParam = pageParams.get('gh');
   const requestedSongParam = pageParams.get('song');
@@ -45,6 +48,7 @@
   const transportPrimaryBtn = document.getElementById('transportPrimaryBtn');
   const transportNextBtn = document.getElementById('transportNextBtn');
   const transportPlayAllBtn = document.getElementById('transportPlayAllBtn');
+  const performAllBtn = document.getElementById('performAllBtn');
   const sourceInput = document.getElementById('sourceInput');
   const sourceLoadBtn = document.getElementById('sourceLoadBtn');
   const folderBrowseBtn = document.getElementById('folderBrowseBtn');
@@ -189,11 +193,60 @@
     setTextIfChanged(instMenuPause, active ? (state.paused ? 'Resume' : 'Pause') : 'Play');
   }
 
+  const BOO_VOICES = 9;
+  const BOO_INTERVAL_BARS = 2;
+  let booBank = null;
+  let booOutput = null;
+  let lastBooBar = -1;
+
+  function silenceAudience() {
+    if (booOutput) {
+      booOutput.disconnect();
+      booOutput = null;
+    }
+    lastBooBar = -1;
+  }
+
+  function updateAudienceSound(state) {
+    if (!aldo || !isPerformanceViewOpen || !state.playing || state.waitingForAudio) {
+      silenceAudience();
+      return;
+    }
+    const bar = Math.floor((state.barNumber - 1) / BOO_INTERVAL_BARS);
+    if (bar === lastBooBar) return;
+    lastBooBar = bar;
+    const input = player.getMixInput();
+    const context = input.context;
+    if (!booOutput) {
+      booOutput = context.createGain();
+      booOutput.gain.value = 0.075;
+      booOutput.connect(input);
+    }
+    if (!booBank) {
+      const source = audioEngine.getPreset('phonemes').source;
+      booBank = Array.from({ length: BOO_VOICES }, (_, index) => {
+        const pitch = 104 + index * 13;
+        const scale = 0.86 + index * 0.038;
+        return window.Phonemes.render(context, { ...source, scale }, pitch, pitch * 0.78, 1.08 + index * 0.065);
+      });
+    }
+    booBank.forEach((buffer, index) => {
+      const voice = context.createBufferSource();
+      const pan = context.createStereoPanner();
+      voice.buffer = buffer;
+      voice.playbackRate.value = 0.94 + Math.random() * 0.12;
+      pan.pan.value = 1.6 * index / (BOO_VOICES - 1) - 0.8;
+      voice.connect(pan).connect(booOutput);
+      voice.start(context.currentTime + Math.random() * 0.45);
+    });
+  }
+
   function renderPlayerState(playerState) {
     updateInstrumentControls(playerState);
     const isActive = playerState.playing || playerState.paused;
 
     if (!isActive) {
+      silenceAudience();
       isUserSeeking = false;
       lastActiveSongIndex = -1;
       pendingScrollToActiveRow = false;
@@ -224,6 +277,7 @@
     if (isPerformanceViewOpen && playerState.songIndex !== performanceSongIndex) {
       showPerformanceSong(playerState.songIndex);
     }
+    updateAudienceSound(playerState);
     if (songChanged || pendingScrollToActiveRow) {
       pendingScrollToActiveRow = false;
       if (!activeInstTarget || activeInstTarget.songIndex !== playerState.songIndex) {
@@ -358,6 +412,7 @@
     }
     const performanceUrl = new URL(urlText);
     performanceUrl.searchParams.set(CAMERA_PARAM, cameraId);
+    if (aldo) performanceUrl.searchParams.set(AUDIENCE_PARAM, ALDO_MODE);
     if (continuesWithFollowingSongs) {
       performanceUrl.searchParams.set(PLAY_ALL_PARAM, PLAY_ALL_ENABLED_VALUE);
     }
@@ -372,6 +427,8 @@
       return {
         started: !isAwaitingStartGesture && (playerState.playing || playerState.paused),
         loops: playerState.loop,
+        audience: playerState.playAllMode || aldo,
+        aldo,
         elapsedSteps: playerState.elapsedSeconds / stepSeconds,
         stepSeconds: stepSeconds,
       };
@@ -471,6 +528,7 @@
   }
 
   function showPerformanceSong(songIndex) {
+    silenceAudience();
     performanceSongIndex = songIndex;
     performanceSong = audioEngine.getSongPerformance(songIndex);
     scoreState.renderedKey = '';
@@ -506,11 +564,13 @@
       showError('Unknown camera: ' + cameraId);
     }
     performanceView.start();
+    updateAudienceSound(player.getState());
   }
 
   function closePerformanceView() {
     isPerformanceViewOpen = false;
     performanceView.stop();
+    silenceAudience();
     performanceSection.classList.add('is-hidden');
     document.body.classList.remove('is-performance-view');
     updatePerformanceAddress(function (searchParams) {
@@ -1101,6 +1161,15 @@
     setTextIfChanged(cell, (bytes / BYTES_PER_KB).toFixed(1));
   }
 
+  performAllBtn.addEventListener('click', function () {
+    clearError();
+    player.playAll();
+    if (player.getState().playAllMode) {
+      openPerformanceView(0, window.PerformanceView.DEFAULT_CAMERA);
+      window.scrollTo(0, 0);
+    }
+  });
+
   transportPrimaryBtn.addEventListener('click', function () {
     clearError();
     const currentState = player.getState();
@@ -1393,6 +1462,7 @@
     window.MUSIC_LAB_CATALOG = undefined;
     songTableBody.textContent = '';
     songRows.length = 0;
+    performAllBtn.disabled = true;
     clearTimeout(loadEstimateTimer);
     songSources.length = 0;
     while (activeBlobUrls.length > 0) {
@@ -1428,6 +1498,7 @@
       }
     }
     buildTableRows();
+    performAllBtn.disabled = songRows.length === 0;
     audioEngine.SONGS.forEach(showSongSize);
     populateSongLoads();
     renderPlayerState(player.getState());

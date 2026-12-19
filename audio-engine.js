@@ -895,7 +895,13 @@
       const fromHz = midiNote !== null && midiNote !== undefined ? midiToHz(midiNote) : (sourceSpec.startHz || 200);
       const toHz = bendToMidi !== null && bendToMidi !== undefined ? midiToHz(bendToMidi) : (sourceSpec.endHz || fromHz);
 
-      if (sourceSpec.type === 'karplus') {
+      if (sourceSpec.type === 'phonemes') {
+        const voice = audioCtx.createBufferSource();
+        voice.buffer = rootScope.Phonemes.render(audioCtx, sourceSpec, fromHz, toHz, safeDur);
+        voice.connect(sourceTarget);
+        nodesToDisconnect.push(voice);
+        stoppableSources.push({ node: voice, stopTime: releaseEnd });
+      } else if (sourceSpec.type === 'karplus') {
         const bufferDur = Math.max(0.16, safeDur + releaseTail);
         const bufSrc = audioCtx.createBufferSource();
         bufSrc.buffer = getKarplusBuffer(engine, fromHz, bufferDur, sourceSpec.brightness);
@@ -2506,6 +2512,7 @@
       setInstrumentMuted: setInstrumentMuted,
       setMutedInstruments: setMutedInstruments,
       getState: getPublicState,
+      getMixInput: () => ensureEngineReady().masterInput,
       getDiagnostics: getDiagnostics,
       dispose: dispose,
     };

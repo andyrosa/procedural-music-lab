@@ -274,6 +274,7 @@
   function classifyInstrument(instrument) {
     // A sound effect is not an instrument, whatever its name says, so a synth player triggers it.
     if (instrument.isSoundEffect) { return 'synth'; }
+    if (instrument.sourceType === 'phonemes') return 'vocal';
     const name = instrument.name.toLowerCase();
     const sourceType = instrument.sourceType;
     const hasPitches = isPitched(instrument);
@@ -1712,8 +1713,100 @@
     return shots;
   }
 
+  const AUDIENCE_SPACING = 0.58;
+  const AUDIENCE_DROP = 1.65;
+  const AUDIENCE_COLORS = ['#344a70', '#233656', '#182740', '#0e192c'];
+  const LIGHT_COLORS = ['#64eaff', '#ffba68', '#fa86c9', '#a29cff'];
+
+  function seatAudience(floor) {
+    const spectators = [];
+    const columns = Math.ceil(floor.halfWidth / AUDIENCE_SPACING);
+    for (let row = 0; row < AUDIENCE_COLORS.length; row++) {
+      for (let column = -columns; column <= columns; column++) {
+        const random = trait => seededRandom([row, column, trait].join('|'));
+        const across = (column + (row % 2) / 2) * AUDIENCE_SPACING;
+        const depth = floor.nearZ + (row + 0.65) * AUDIENCE_SPACING;
+        spectators.push({
+          base: [across, -AUDIENCE_DROP, depth],
+          yaw: Math.PI + Math.atan2(across, depth),
+          color: AUDIENCE_COLORS[row],
+          phase: FULL_TURN * random('phase'),
+          height: STANDING_HIP_Y + TORSO + (random('height') - 0.5) * 0.16,
+          waving: random('wave') < 0.55,
+          side: random('side') < 0.5 ? -1 : 1,
+          light: random('light') < 0.55 ? LIGHT_COLORS[Math.floor(random('color') * LIGHT_COLORS.length)] : null,
+        });
+      }
+    }
+    return spectators;
+  }
+
+  function audiencePose(person, beat) {
+    const sway = 0.075 * Math.sin(beat * Math.PI / 2 + person.phase);
+    const bounce = 0.035 * Math.cos(beat * FULL_TURN + person.phase * 0.25);
+    const neck = [sway, person.height + bounce, 0];
+    return { sway, bounce, neck };
+  }
+
+  function audienceArm(pose, side, raised) {
+    const shoulder = add(pose.neck, [side * SHOULDER_HALF_WIDTH, -0.07, 0]);
+    const hand = add(shoulder, raised
+      ? [side * 0.14 + pose.sway * 1.8, 0.46 + pose.bounce, 0.13]
+      : [side * 0.03, -0.41, 0.23]);
+    const arm = bendLimb(shoulder, hand, UPPER_ARM, FOREARM, [side, -0.5, -1]);
+    return { shoulder, ...arm };
+  }
+
+  function drawSpectator(group, person, beat) {
+    const pose = audiencePose(person, beat);
+    const { sway, neck, bounce } = pose;
+    const hip = [0, STANDING_HIP_Y + bounce, 0];
+    const rim = '#54749b';
+    for (const side of [-1, 1]) {
+      const raised = person.waving && side === person.side;
+      const arm = audienceArm(pose, side, raised);
+      group.line([neck, arm.shoulder, arm.joint, arm.end], 0.082, person.color, null, 0);
+      group.line([hip, [side * 0.13, 0.06, 0]], 0.13, person.color, null, 0);
+      if (raised && person.light) {
+        group.line([arm.end, add(arm.end, [sway, 0.19, 0])], 0.034, person.light, null, 0);
+      }
+    }
+    group.line([hip, add(neck, [0, -0.14, 0])], 0.35, person.color, null, 0);
+    group.line([neck, add(neck, [0, 0.12, 0])], 0.12, person.color, null, 0);
+    group.ball(add(neck, [0, 0.17, 0]), HEAD_RADIUS, person.color, rim, 0.1);
+  }
+
+  const THROW_INTERVAL_BEATS = 2;
+  const GRAVITY = 9.81;
+  const BALL_RADIUS = 0.09;
+  const LANDING_SECONDS = 0.35;
+  const THROW_COLORS = ['#ff624f', '#ffbb46', '#94e6a8'];
+
+  function throwAtStage(audience, camera, floor, clock, groups) {
+    const beat = clock.step / STEPS_PER_BEAT;
+    const secondsPerBeat = clock.stepSeconds * STEPS_PER_BEAT;
+    const current = Math.floor(beat / THROW_INTERVAL_BEATS);
+    const flightSeconds = 1.12;
+    for (let index = current; index >= 0; index--) {
+      const time = (beat - index * THROW_INTERVAL_BEATS) * secondsPerBeat;
+      if (time >= flightSeconds + LANDING_SECONDS) break;
+      const person = audience[Math.floor(seededRandom('throw' + index) * audience.length)];
+      const release = audiencePose(person, index * THROW_INTERVAL_BEATS);
+      const origin = toWorld(person, audienceArm(release, person.side, true).end);
+      const target = [(seededRandom('aim' + index) - 0.5) * floor.halfWidth, BALL_RADIUS, floor.nearZ - FLOOR_MARGIN];
+      const progress = Math.min(1, time / flightSeconds);
+      const position = lerp(origin, target, progress);
+      position[1] += GRAVITY * time * Math.max(0, flightSeconds - time) / 2;
+      const object = createGroup({ base: position, yaw: time * FULL_TURN }, camera);
+      const radius = BALL_RADIUS * (1 - Math.max(0, time - flightSeconds) / LANDING_SECONDS);
+      object.ball([0, 0, 0], radius, THROW_COLORS[index % THROW_COLORS.length], COLOR_OUTLINE, 0);
+      object.ball([radius * 0.45, radius * 0.65, 0], radius * 0.32, '#fff1c6', null, 0.03);
+      groups.push(object);
+    }
+  }
+
   // options.canvas: the canvas element to draw on.
-  // options.getPlayback(): returns { started, loops, elapsedSteps, stepSeconds }.
+  // options.getPlayback(): returns { started, loops, audience, aldo, elapsedSteps, stepSeconds }.
   // options.onLiveCameraChange(cameraId): reports which camera the picture comes from.
   // options.onLiveBarChange(barIndex): reports the bar, counted from 0, that the picture shows.
   function createPerformanceView(options) {
@@ -1723,6 +1816,9 @@
     let performers = [];
     let totalSteps = 0;
     let stagePoints = [];
+    let audience = [];
+    let throwers = [];
+    let concertPoints = [];
     let floor = null;
     let directorShots = [];
     let cameraId = DEFAULT_CAMERA;
@@ -1758,6 +1854,9 @@
         nearZ: Math.ceil(Math.max.apply(null, stageZ) + FLOOR_MARGIN),
         farZ: Math.floor(Math.min.apply(null, stageZ) - FLOOR_MARGIN),
       };
+      audience = seatAudience(floor);
+      throwers = audience.filter(person => person.waving && !person.light);
+      concertPoints = stagePoints.concat([[0, -0.52, floor.nearZ + AUDIENCE_SPACING]]);
       directorShots = buildDirectorShots(performers, totalSteps);
       if (!hasCamera(cameraId)) {
         cameraId = DEFAULT_CAMERA;
@@ -1793,14 +1892,14 @@
       moveStartMs = rootScope.performance.now();
     }
 
-    function resolveShot(shotCameraId, aspect, nowMs) {
+    function resolveShot(shotCameraId, aspect, nowMs, widePoints) {
       if (shotCameraId === CAMERA_ORBIT) {
         const angle = nowMs / 1000 * ORBIT_RADIANS_PER_SECOND;
-        return frameShot(stagePoints, [Math.sin(angle), 0.35, Math.cos(angle)], aspect);
+        return frameShot(widePoints, [Math.sin(angle), 0.35, Math.cos(angle)], aspect);
       }
       const stageCamera = STAGE_CAMERAS.find(function (camera) { return camera.id === shotCameraId; });
       if (stageCamera) {
-        return frameShot(stagePoints, stageCamera.direction, aspect);
+        return frameShot(widePoints, stageCamera.direction, aspect);
       }
       const performer = performers.find(function (candidate) { return candidate.id === shotCameraId; });
       return frameShot(performerBoxCorners(performer), rotateToWorld(performer, KINDS[performer.kind].closeUp), aspect);
@@ -1811,7 +1910,7 @@
       const step = playback.loops
         ? playback.elapsedSteps % totalSteps
         : Math.min(playback.elapsedSteps, totalSteps - 0.001);
-      return { started: playback.started, step: step, totalSteps: totalSteps, stepSeconds: playback.stepSeconds };
+      return { started: playback.started, audience: playback.audience, aldo: playback.aldo, step: step, totalSteps: totalSteps, stepSeconds: playback.stepSeconds };
     }
 
     function fitCanvas() {
@@ -1825,13 +1924,16 @@
       return width > 0 && height > 0;
     }
 
-    function drawFloor(camera) {
+    function drawBackdrop() {
       const backdrop = context.createLinearGradient(0, 0, 0, canvas.height);
       backdrop.addColorStop(0, COLOR_BACKDROP_TOP);
       backdrop.addColorStop(1, COLOR_BACKDROP_BOTTOM);
       context.fillStyle = backdrop;
       context.fillRect(0, 0, canvas.width, canvas.height);
 
+    }
+
+    function drawFloor(camera) {
       function traceFloorShape(points) {
         const visible = clipToNear(points, camera).map(camera.project);
         if (visible.length < 2) {
@@ -1869,7 +1971,7 @@
         liveCameraId = shotCameraId;
         options.onLiveCameraChange(liveCameraId);
       }
-      const shot = resolveShot(shotCameraId, canvas.width / canvas.height, nowMs);
+      const shot = resolveShot(shotCameraId, canvas.width / canvas.height, nowMs, clock.audience ? concertPoints : stagePoints);
       const moveRatio = (nowMs - moveStartMs) / 1000 / CAMERA_MOVE_SECONDS;
       if (!moveFromShot || moveRatio >= 1) {
         moveFromShot = null;
@@ -1895,7 +1997,7 @@
       const camera = createProjector(lastShot, canvas.width, canvas.height);
       context.lineCap = 'round';
       context.lineJoin = 'round';
-      drawFloor(camera);
+      drawBackdrop();
       const groups = performers.map(function (performer) {
         const group = createGroup(performer, camera);
         const spotColor = mixColor(COLOR_FLOOR, performer.color, 0.1 + 0.3 * flashLevel(performer.allHits, clock));
@@ -1908,6 +2010,21 @@
       });
       const closeUpIndex = performers.findIndex(function (performer) { return performer.id === liveCameraId; });
       const closeUpDepth = closeUpIndex === -1 ? -Infinity : groups[closeUpIndex].depth;
+      const belowStage = [];
+      if (clock.audience && closeUpIndex === -1) {
+        const beat = prefersReducedMotion ? 0 : clock.step / STEPS_PER_BEAT;
+        for (const person of audience) {
+          const group = createGroup(person, camera);
+          drawSpectator(group, person, beat);
+          if (camera.position[2] < floor.nearZ) belowStage.push(group);
+          else groups.push(group);
+        }
+      }
+      belowStage.sort((first, second) => second.depth - first.depth).forEach(group => group.render(context));
+      drawFloor(camera);
+      if (clock.aldo && !prefersReducedMotion && closeUpIndex === -1) {
+        throwAtStage(throwers, camera, floor, clock, groups);
+      }
       const drawOrder = groups.slice().sort(function (first, second) { return second.depth - first.depth; });
       drawOrder.forEach(function (group) {
         // In a close-up, whoever stands between the camera and its subject turns into a ghost.
