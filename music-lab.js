@@ -216,13 +216,14 @@
       pitch: between(115, 245),
       scale: between(0.84, 1.19),
       seconds: call ? between(0.3, 0.5) : between(0.65, 1.45),
-      pan: between(-0.9, 0.9),
+      boos: !call,
       buffer: null,
     };
   }
 
   function silenceAudience() {
     if (booOutput) {
+      performanceView.clearThrows();
       booOutput.disconnect();
       booOutput = null;
     }
@@ -240,7 +241,10 @@
       booOutput.gain.value = CROWD_GAIN;
       booOutput.connect(input);
       if (!fans) fans = Array.from({ length: FAN_COUNT }, (_, index) => createFan(index));
-      for (const fan of fans) fan.nextAt = context.currentTime + nextCallDelay();
+      fans.forEach((fan, index) => {
+        fan.seat = performanceView.seatFan(index, FAN_COUNT);
+        fan.nextAt = context.currentTime + nextCallDelay();
+      });
     }
     for (const fan of fans) {
       if (fan.nextAt > context.currentTime + LOOKAHEAD_SECONDS) continue;
@@ -251,10 +255,11 @@
       const pan = context.createStereoPanner();
       voice.buffer = fan.buffer;
       voice.playbackRate.value = between(0.96, 1.04);
-      pan.pan.value = fan.pan;
+      pan.pan.value = fan.seat.pan;
       voice.connect(pan).connect(booOutput);
       const start = Math.max(context.currentTime, fan.nextAt);
       voice.start(start);
+      if (fan.boos) fan.seat.throwAt(context, start);
       fan.nextAt = start + nextCallDelay();
     }
   }

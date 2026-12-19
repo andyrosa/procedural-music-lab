@@ -1757,13 +1757,13 @@
     return { shoulder, ...arm };
   }
 
-  function drawSpectator(group, person, beat) {
+  function drawSpectator(group, person, beat, raisedArm) {
     const pose = audiencePose(person, beat);
     const { sway, neck, bounce } = pose;
     const hip = [0, STANDING_HIP_Y + bounce, 0];
     const rim = '#54749b';
     for (const side of [-1, 1]) {
-      const raised = person.waving && side === person.side;
+      const raised = raisedArm && side === person.side;
       const arm = audienceArm(pose, side, raised);
       group.line([neck, arm.shoulder, arm.joint, arm.end], 0.082, person.color, null, 0);
       group.line([hip, [side * 0.13, 0.06, 0]], 0.13, person.color, null, 0);
@@ -1776,29 +1776,23 @@
     group.ball(add(neck, [0, 0.17, 0]), HEAD_RADIUS, person.color, rim, 0.1);
   }
 
-  const THROW_INTERVAL_BEATS = 2;
+  const ARM_RAISED_SECONDS = 0.32;
+  const FLIGHT_SECONDS = 1.12;
   const GRAVITY = 9.81;
   const BALL_RADIUS = 0.09;
   const LANDING_SECONDS = 0.35;
   const THROW_COLORS = ['#ff624f', '#ffbb46', '#94e6a8'];
 
-  function throwAtStage(audience, camera, floor, clock, groups) {
-    const beat = clock.step / STEPS_PER_BEAT;
-    const secondsPerBeat = clock.stepSeconds * STEPS_PER_BEAT;
-    const current = Math.floor(beat / THROW_INTERVAL_BEATS);
-    const flightSeconds = 1.12;
-    for (let index = current; index >= 0; index--) {
-      const time = (beat - index * THROW_INTERVAL_BEATS) * secondsPerBeat;
-      if (time >= flightSeconds + LANDING_SECONDS) break;
-      const person = audience[Math.floor(seededRandom('throw' + index) * audience.length)];
-      const release = audiencePose(person, index * THROW_INTERVAL_BEATS);
+  function drawThrows(throws, camera, floor, groups) {
+    for (const { person, time, index } of throws) {
+      const release = audiencePose(person, 0);
       const origin = toWorld(person, audienceArm(release, person.side, true).end);
       const target = [(seededRandom('aim' + index) - 0.5) * floor.halfWidth, BALL_RADIUS, floor.nearZ - FLOOR_MARGIN];
-      const progress = Math.min(1, time / flightSeconds);
+      const progress = Math.min(1, time / FLIGHT_SECONDS);
       const position = lerp(origin, target, progress);
-      position[1] += GRAVITY * time * Math.max(0, flightSeconds - time) / 2;
+      position[1] += GRAVITY * time * Math.max(0, FLIGHT_SECONDS - time) / 2;
       const object = createGroup({ base: position, yaw: time * FULL_TURN }, camera);
-      const radius = BALL_RADIUS * (1 - Math.max(0, time - flightSeconds) / LANDING_SECONDS);
+      const radius = BALL_RADIUS * (1 - Math.max(0, time - FLIGHT_SECONDS) / LANDING_SECONDS);
       object.ball([0, 0, 0], radius, THROW_COLORS[index % THROW_COLORS.length], COLOR_OUTLINE, 0);
       object.ball([radius * 0.45, radius * 0.65, 0], radius * 0.32, '#fff1c6', null, 0.03);
       groups.push(object);
@@ -1817,7 +1811,24 @@
     let totalSteps = 0;
     let stagePoints = [];
     let audience = [];
-    let throwers = [];
+    let throws = [];
+    let throwIndex = 0;
+
+    function seatFan(index, count) {
+      const person = audience[Math.floor((index + 0.5) * audience.length / count)];
+      person.light = null;
+      const aisle = audience[audience.length - 1].base[0];
+      return {
+        pan: person.base[0] / aisle,
+        throwAt(context, start) {
+          if (!prefersReducedMotion) throws.push({ person, context, start, index: throwIndex++ });
+        },
+      };
+    }
+
+    function clearThrows() {
+      throws = [];
+    }
     let concertPoints = [];
     let floor = null;
     let directorShots = [];
@@ -1855,7 +1866,7 @@
         farZ: Math.floor(Math.min.apply(null, stageZ) - FLOOR_MARGIN),
       };
       audience = seatAudience(floor);
-      throwers = audience.filter(person => person.waving && !person.light);
+      clearThrows();
       concertPoints = stagePoints.concat([[0, -0.52, floor.nearZ + AUDIENCE_SPACING]]);
       directorShots = buildDirectorShots(performers, totalSteps);
       if (!hasCamera(cameraId)) {
@@ -2011,11 +2022,17 @@
       const closeUpIndex = performers.findIndex(function (performer) { return performer.id === liveCameraId; });
       const closeUpDepth = closeUpIndex === -1 ? -Infinity : groups[closeUpIndex].depth;
       const belowStage = [];
+      for (const event of throws) event.time = event.context.currentTime - event.start;
+      if (throws.length) throws = throws.filter(event => event.time < FLIGHT_SECONDS + LANDING_SECONDS);
+      const visibleThrows = throws.filter(event => event.time >= 0);
       if (clock.audience && closeUpIndex === -1) {
-        const beat = prefersReducedMotion ? 0 : clock.step / STEPS_PER_BEAT;
+        const beat = clock.aldo || prefersReducedMotion ? 0 : clock.step / STEPS_PER_BEAT;
         for (const person of audience) {
           const group = createGroup(person, camera);
-          drawSpectator(group, person, beat);
+          const raisedArm = clock.aldo
+            ? visibleThrows.some(event => event.person === person && event.time < ARM_RAISED_SECONDS)
+            : person.waving;
+          drawSpectator(group, person, beat, raisedArm);
           if (camera.position[2] < floor.nearZ) belowStage.push(group);
           else groups.push(group);
         }
@@ -2023,7 +2040,7 @@
       belowStage.sort((first, second) => second.depth - first.depth).forEach(group => group.render(context));
       drawFloor(camera);
       if (clock.aldo && !prefersReducedMotion && closeUpIndex === -1) {
-        throwAtStage(throwers, camera, floor, clock, groups);
+        drawThrows(visibleThrows, camera, floor, groups);
       }
       const drawOrder = groups.slice().sort(function (first, second) { return second.depth - first.depth; });
       drawOrder.forEach(function (group) {
@@ -2056,6 +2073,8 @@
     }
 
     return {
+      seatFan,
+      clearThrows,
       setSong: setSong,
       getCameras: getCameras,
       hasCamera: hasCamera,
