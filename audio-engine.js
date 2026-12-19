@@ -1946,24 +1946,12 @@
       return state.elapsedOffsetSeconds + Math.max(0, nowTime - state.clipStartAudioTime);
     }
 
-    // The catalog's playPercent shortens a song only for a host that ends songs itself through onSongEnd, such as a game radio.
-    // A loop and Play All play the whole song.
-    function countPlayedSteps(compiled, playAllMode) {
-      const totalSongSteps = compiled.totalBars * STEPS_PER_BAR;
-      const playPct = compiled.playPercent > 0 && compiled.playPercent < 100 ? compiled.playPercent : 100;
-      const isShortened = !playAllMode && typeof onSongEnd === 'function' && playPct < 100;
-      return isShortened
-        ? Math.max(STEPS_PER_BAR, Math.round(totalSongSteps * (playPct / 100)))
-        : totalSongSteps;
-    }
-
     function getPublicState() {
       const desc = SONG_DESCRIPTORS[state.songIndex] || null;
       const compiled = REGISTERED_SONGS[state.songIndex] || null;
       const effectiveBpm = compiled ? getEffectiveBpm(compiled) : (desc ? desc.bpm : 0);
       const isLooping = !state.playAllMode && typeof onSongEnd !== 'function';
-      const effectiveSteps = compiled ? countPlayedSteps(compiled, state.playAllMode) : 0;
-      const effectiveLoopSec = compiled ? effectiveSteps * (60 / effectiveBpm / 4) : (desc ? desc.loopDurationSeconds : 0);
+      const effectiveLoopSec = desc ? desc.totalSteps * (60 / effectiveBpm / 4) : 0;
       let elapsedSeconds = 0;
       let sectionLabel = '';
       let barNumber = null;
@@ -2194,8 +2182,6 @@
 
         const hasSongEndCallback = typeof onSongEnd === 'function';
         const isLooping = !playAllMode && !hasSongEndCallback;
-        const playSteps = countPlayedSteps(compiled, playAllMode);
-        const isShortened = playSteps < totalSongSteps;
         // Keep the grid aligned to the requested time, even between sixteenth notes.
         let nextStepTime = startAudioTime + (initialStep * initialStepSeconds - initialPosition);
         let nextStepIndex = initialStep;
@@ -2207,18 +2193,13 @@
           }
           const horizonTime = engine.audioCtx.currentTime + LOOKAHEAD_SECONDS;
           while (nextStepTime < horizonTime) {
-            if (!isLooping && nextStepIndex >= playSteps) {
+            if (!isLooping && nextStepIndex >= totalSongSteps) {
               finishScheduled = true;
               if (state.schedulerTimerId !== null) {
                 clearInterval(state.schedulerTimerId);
                 state.schedulerTimerId = null;
               }
-              if (isShortened && buses && buses.songBus) {
-                const fadeAt = Math.max(engine.audioCtx.currentTime, nextStepTime);
-                buses.songBus.gain.setValueAtTime(1.0, fadeAt);
-                buses.songBus.gain.linearRampToValueAtTime(GAIN_FLOOR, fadeAt + 0.18);
-              }
-              const remainingSeconds = Math.max(0, nextStepTime - engine.audioCtx.currentTime) + (isShortened ? 0.18 : 0) + (playAllMode ? state.gapSeconds : 0);
+              const remainingSeconds = Math.max(0, nextStepTime - engine.audioCtx.currentTime) + (playAllMode ? state.gapSeconds : 0);
               state.gapTimerId = setTimeout(function () {
                 if (currentSession === state.sessionId && state.playing) {
                   if (playAllMode) {
@@ -3751,39 +3732,6 @@
     };
   }
 
-  function setSongPlayPercent(songIndex, playPercent) {
-    const compiled = REGISTERED_SONGS[songIndex];
-    const desc = SONG_DESCRIPTORS[songIndex];
-    if (!compiled || !desc) {
-      return;
-    }
-    const pct = (typeof playPercent === 'number' && Number.isFinite(playPercent) && playPercent > 0 && playPercent < 100)
-      ? Math.round(playPercent)
-      : 100;
-    compiled.playPercent = pct;
-    desc.playPercent = pct;
-  }
-
-  function applyCatalogPlayPercents(catalogEntries) {
-    if (!Array.isArray(catalogEntries)) {
-      return;
-    }
-    const byId = Object.create(null);
-    for (let entryIdx = 0; entryIdx < catalogEntries.length; entryIdx++) {
-      const entry = catalogEntries[entryIdx];
-      if (entry && typeof entry === 'object' && typeof entry.file === 'string' && typeof entry.playPercent === 'number') {
-        const stem = entry.file.split('/').pop().replace(/\.js$/i, '');
-        byId[stem] = entry.playPercent;
-      }
-    }
-    for (let songIdx = 0; songIdx < SONG_DESCRIPTORS.length; songIdx++) {
-      const desc = SONG_DESCRIPTORS[songIdx];
-      if (desc && Object.prototype.hasOwnProperty.call(byId, desc.id)) {
-        setSongPlayPercent(songIdx, byId[desc.id]);
-      }
-    }
-  }
-
   // Offline comparisons can pass a recording through the same static effect
   // stages as a preset without creating another player or a song bus.
   function connectStaticEffects(input, stages) {
@@ -3810,8 +3758,6 @@
     getPreset: getPreset,
     connectStaticEffects: connectStaticEffects,
     registerSong: registerSong,
-    setSongPlayPercent: setSongPlayPercent,
-    applyCatalogPlayPercents: applyCatalogPlayPercents,
     getSongById: getSongById,
     lintSong: lintSong,
     pickRandomSong: pickRandomSong,

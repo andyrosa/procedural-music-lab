@@ -1632,17 +1632,9 @@
     sourceLoadBtn.disabled = !canLoadSourceInput();
   }
 
-  function normalizeCatalogEntry(entry) {
-    if (typeof entry === 'string') {
-      return { path: entry, playPercent: 100 };
-    }
-    if (entry && typeof entry === 'object' && typeof entry.file === 'string') {
-      const pct = typeof entry.playPercent === 'number' && Number.isFinite(entry.playPercent)
-        ? entry.playPercent
-        : 100;
-      return { path: entry.file, playPercent: pct };
-    }
-    return null;
+  function catalogSongPath(entry) {
+    if (typeof entry === 'string') return entry;
+    return typeof entry?.file === 'string' ? entry.file : null;
   }
 
   // Give the Lab's own catalog and scores fresh browser and CDN cache keys.
@@ -1656,19 +1648,18 @@
     return url.href;
   }
 
-  async function registerSongScript(scriptUrl, shareUrl, byteSize, playPercent) {
+  async function registerSongScript(scriptUrl, shareUrl, byteSize) {
     const index = audioEngine.SONGS.length;
     await loadScript(scriptUrl);
     if (audioEngine.SONGS.length !== index + 1) {
       throw new Error('Expected ' + (shareUrl || scriptUrl) + ' to register exactly one song.');
     }
-    if (playPercent !== null) audioEngine.setSongPlayPercent(index, playPercent);
     songSources.push({ scriptUrl, shareUrl, byteSize });
   }
 
   async function loadRemoteSong(fetchUrl, shareUrl) {
     const loaded = await fetchScript(fetchUrl, {});
-    await registerSongScript(loaded.blobUrl, shareUrl, loaded.byteSize, null);
+    await registerSongScript(loaded.blobUrl, shareUrl, loaded.byteSize);
   }
 
   async function loadCatalog(cleanPath) {
@@ -1686,10 +1677,9 @@
       throw new Error('Catalog did not define window.MUSIC_LAB_CATALOG: ' + cleanPath);
     }
     for (const entry of window.MUSIC_LAB_CATALOG) {
-      const spec = normalizeCatalogEntry(entry);
-      if (!spec) continue;
-      const resolvedUrl = songRequestUrl(spec.path, catalogUrl);
-      await registerSongScript(resolvedUrl, null, null, spec.playPercent);
+      const path = catalogSongPath(entry);
+      if (!path) continue;
+      await registerSongScript(songRequestUrl(path, catalogUrl), null, null);
     }
     localCatalogText = catalogText;
   }
@@ -1760,21 +1750,21 @@
       await loadScript(trackBlob(catalog));
       if (Array.isArray(window.MUSIC_LAB_CATALOG)) {
         for (const entry of window.MUSIC_LAB_CATALOG) {
-          const spec = normalizeCatalogEntry(entry);
-          if (!spec) continue;
-          const file = byName.get(spec.path.split('/').pop());
-          if (file) entries.push({ file, playPercent: spec.playPercent });
+          const path = catalogSongPath(entry);
+          if (!path) continue;
+          const file = byName.get(path.split('/').pop());
+          if (file) entries.push(file);
         }
       }
     }
     if (!entries.length) {
       for (const file of files.sort((left, right) => left.name.localeCompare(right.name))) {
-        if (file !== catalog) entries.push({ file, playPercent: PERCENT_SCALE });
+        if (file !== catalog) entries.push(file);
       }
     }
     if (!entries.length) throw new Error('Selected folder contains no .js song files.');
-    for (const { file, playPercent } of entries) {
-      await registerSongScript(trackBlob(file), null, file.size, playPercent);
+    for (const file of entries) {
+      await registerSongScript(trackBlob(file), null, file.size);
     }
   }
 
