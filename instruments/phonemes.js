@@ -63,6 +63,20 @@
   const blend = (start, end, ratio) => start + (end - start) * ratio;
 
   function render(context, spec, pitchHz, endHz, seconds) {
+    return synthesize(context, spec, pitchHz, endHz, seconds, false);
+  }
+
+  const SHOUT_BANDWIDTHS = [145, 195, 280];
+  const SHOUT_LEVELS = [1, 1.4, 1.8];
+  const SHOUT_BREATH = 0.19;
+  const SHOUT_JITTER = 0.045;
+
+  function renderShout(context, phones, pitchHz, scale, seconds) {
+    const spec = { dialect: 'chicago', phones, scale };
+    return synthesize(context, spec, pitchHz, pitchHz, seconds, true);
+  }
+
+  function synthesize(context, spec, pitchHz, endHz, seconds, shouting) {
     const sequence = parse(spec.dialect, spec.phones);
     if (![pitchHz, endHz, seconds].every(value => Number.isFinite(value) && value > 0)) {
       throw new Error('Voice pitch and duration must be positive finite numbers.');
@@ -76,16 +90,21 @@
     const weights = sequence.map(phone => {
       if (inventory[phone]) return 1;
       if (phone === 'tap') return 0.09;
-      if (obstruents[phone]?.[2] === 'stop') return 0.18;
+      if (obstruents[phone]?.[2] === 'stop') return shouting ? 0.065 : 0.18;
       return 0.42;
     });
     const unit = samples.length / weights.reduce((total, weight) => total + weight, 0);
-    const poles = FORMANT_BANDWIDTHS.map(width => Math.exp(-Math.PI * width / rate));
+    const levels = shouting ? SHOUT_LEVELS : FORMANT_LEVELS;
+    const bandwidths = shouting ? SHOUT_BANDWIDTHS : FORMANT_BANDWIDTHS;
+    const breathLevel = shouting ? SHOUT_BREATH : 0.024;
+    const poles = bandwidths.map(width => Math.exp(-Math.PI * width / rate));
     const previous = [0, 0, 0];
     const older = [0, 0, 0];
     const coefficients = [0, 0, 0];
     let phase = 0;
-    let seed = 7351;
+    let seed = shouting ? Math.floor(Math.random() * 4294967296) : 7351;
+    let cyclePitch = pitchHz;
+    let cycleLevel = 1;
     let boundary = 0;
     let peak = 0;
     for (const [index, phone] of sequence.entries()) {
@@ -106,8 +125,16 @@
         const time = sample / rate;
         const progress = (sample - start) / (end - start);
         const remaining = (end - sample) / rate;
-        const pitch = blend(pitchHz, endHz, sample / samples.length);
-        phase += pitch * (1 + 0.009 * Math.sin(TURN * 5.2 * time)) / rate;
+        if (shouting) {
+          phase += cyclePitch / rate;
+          if (phase >= 1) {
+            cyclePitch = pitchHz * (1 + SHOUT_JITTER * (2 * Math.random() - 1));
+            cycleLevel = 0.45 + 0.55 * Math.random();
+          }
+        } else {
+          const pitch = blend(pitchHz, endHz, sample / samples.length);
+          phase += pitch * (1 + 0.009 * Math.sin(TURN * 5.2 * time)) / rate;
+        }
         phase -= Math.floor(phase);
         // Rapid closure supplies the upper harmonics that distinguish the second and third resonances.
         const pulse = phase < 0.6 ? Math.sin(TURN * phase / 0.8) : 0;
@@ -121,11 +148,11 @@
             const frequency = blend(formants[band], target[band], transition) * scale;
             coefficients[band] = 2 * pole * Math.cos(TURN * frequency / rate);
           }
-          const excitation = phone === 'hh' ? air : pulse + air * 0.024;
+          const excitation = phone === 'hh' ? air : pulse * cycleLevel + air * breathLevel;
           const value = (1 - pole) * excitation + coefficients[band] * previous[band] - pole * pole * older[band];
           older[band] = previous[band];
           previous[band] = value;
-          voice += value * FORMANT_LEVELS[band] * (nasal && band > 0 ? 0.24 : 1);
+          voice += value * levels[band] * (nasal && band > 0 ? 0.24 : 1);
         }
         if (noise) {
           const filtered = (1 - noisePole) * air + noiseCoefficient * lastNoise - noisePole * noisePole * olderNoise;
@@ -134,7 +161,9 @@
           const burst = stop ? Math.exp(-Math.max(0, progress - 0.38) * 7) : 1;
           const open = noise[2] === 'friction' || progress > 0.38;
           const breath = phone === 'hh' ? voice : filtered;
-          voice = (noise[1] ? voice * 0.4 : 0) + (open ? burst * breath * 0.72 : 0);
+          const closure = shouting && stop ? 0.12 : 0.4;
+          const release = shouting && stop ? 2.4 : 0.72;
+          voice = (noise[1] ? voice * closure : 0) + (open ? burst * breath * release : 0);
         }
         if (phone === 'rr') voice *= 0.52 + 0.48 * Math.cos(TURN * TRILL_HZ * time);
         if (phone === 'tap') voice *= Math.abs(2 * progress - 1);
@@ -160,5 +189,5 @@
       };
     },
   });
-  root.Phonemes = { inventories, render };
+  root.Phonemes = { inventories, render, renderShout };
 }(typeof window !== 'undefined' ? window : globalThis));
