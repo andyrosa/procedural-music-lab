@@ -1800,7 +1800,7 @@
   }
 
   // options.canvas: the canvas element to draw on.
-  // options.getPlayback(): returns { started, loops, audience, aldo, elapsedSteps, stepSeconds }.
+  // options.getPlayback(): returns { started, loops, aldo, elapsedSteps, stepSeconds }.
   // options.onLiveCameraChange(cameraId): reports which camera the picture comes from.
   // options.onLiveBarChange(barIndex): reports the bar, counted from 0, that the picture shows.
   function createPerformanceView(options) {
@@ -1809,7 +1809,6 @@
     const prefersReducedMotion = rootScope.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let performers = [];
     let totalSteps = 0;
-    let stagePoints = [];
     let audience = [];
     let throws = [];
     let throwIndex = 0;
@@ -1856,7 +1855,7 @@
           choreograph(performer, notes, performance.stepSeconds);
         }
       });
-      stagePoints = performers.reduce(function (corners, performer) {
+      const stagePoints = performers.reduce(function (corners, performer) {
         return corners.concat(performerBoxCorners(performer));
       }, performers.length === 0 ? EMPTY_STAGE_CORNERS : []);
       const stageZ = stagePoints.map(function (point) { return point[2]; });
@@ -1903,14 +1902,14 @@
       moveStartMs = rootScope.performance.now();
     }
 
-    function resolveShot(shotCameraId, aspect, nowMs, widePoints) {
+    function resolveShot(shotCameraId, aspect, nowMs) {
       if (shotCameraId === CAMERA_ORBIT) {
         const angle = nowMs / 1000 * ORBIT_RADIANS_PER_SECOND;
-        return frameShot(widePoints, [Math.sin(angle), 0.35, Math.cos(angle)], aspect);
+        return frameShot(concertPoints, [Math.sin(angle), 0.35, Math.cos(angle)], aspect);
       }
       const stageCamera = STAGE_CAMERAS.find(function (camera) { return camera.id === shotCameraId; });
       if (stageCamera) {
-        return frameShot(widePoints, stageCamera.direction, aspect);
+        return frameShot(concertPoints, stageCamera.direction, aspect);
       }
       const performer = performers.find(function (candidate) { return candidate.id === shotCameraId; });
       return frameShot(performerBoxCorners(performer), rotateToWorld(performer, KINDS[performer.kind].closeUp), aspect);
@@ -1921,7 +1920,7 @@
       const step = playback.loops
         ? playback.elapsedSteps % totalSteps
         : Math.min(playback.elapsedSteps, totalSteps - 0.001);
-      return { started: playback.started, audience: playback.audience, aldo: playback.aldo, step: step, totalSteps: totalSteps, stepSeconds: playback.stepSeconds };
+      return { started: playback.started, aldo: playback.aldo, step: step, totalSteps: totalSteps, stepSeconds: playback.stepSeconds };
     }
 
     function fitCanvas() {
@@ -1982,7 +1981,7 @@
         liveCameraId = shotCameraId;
         options.onLiveCameraChange(liveCameraId);
       }
-      const shot = resolveShot(shotCameraId, canvas.width / canvas.height, nowMs, clock.audience ? concertPoints : stagePoints);
+      const shot = resolveShot(shotCameraId, canvas.width / canvas.height, nowMs);
       const moveRatio = (nowMs - moveStartMs) / 1000 / CAMERA_MOVE_SECONDS;
       if (!moveFromShot || moveRatio >= 1) {
         moveFromShot = null;
@@ -2025,7 +2024,7 @@
       for (const event of throws) event.time = event.context.currentTime - event.start;
       if (throws.length) throws = throws.filter(event => event.time < FLIGHT_SECONDS + LANDING_SECONDS);
       const visibleThrows = throws.filter(event => event.time >= 0);
-      if (clock.audience && closeUpIndex === -1) {
+      if (closeUpIndex === -1) {
         const beat = clock.aldo || prefersReducedMotion ? 0 : clock.step / STEPS_PER_BEAT;
         for (const person of audience) {
           const group = createGroup(person, camera);

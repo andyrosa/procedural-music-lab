@@ -450,7 +450,6 @@
       return {
         started: !isAwaitingStartGesture && (playerState.playing || playerState.paused),
         loops: playerState.loop,
-        audience: playerState.playAllMode || aldo,
         aldo,
         elapsedSteps: playerState.elapsedSeconds / stepSeconds,
         stepSeconds: stepSeconds,
